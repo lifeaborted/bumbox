@@ -159,7 +159,7 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
         if (wasPlaying && level instanceof ServerLevel serverLevel) {
             for (ServerPlayer player : serverLevel.players()) {
                 if (listeners.remove(player.getUUID())) {
-                    DiscNetworking.sendStopToPlayer(player, pos);
+                    DiscNetworking.sendStopToPlayer(player, worldPosition);
                 }
             }
         }
