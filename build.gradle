@@ -57,11 +57,11 @@ tasks.register('verifyJar') {
             'com/customdiscs/item/BoomboxItem.class',
             'com/customdiscs/menu/BoomboxMenu.class',
             'com/customdiscs/ui/BoomboxScreen.class',
-            'com/customdiscs/ui/BoomboxRenderer.class',
             'com/customdiscs/audio/ClientBoomboxController.class',
             'com/customdiscs/audio/BoomboxAudioStream.class',
             'com/customdiscs/audio/TenBandEqualizer.class',
             'assets/customdiscs/models/item/boombox.json',
+            'assets/customdiscs/textures/item/boombox.png',
             'assets/customdiscs/lang/ru_ru.json',
             'assets/customdiscs/lang/en_us.json',
             'data/customdiscs/recipe/boombox.json'

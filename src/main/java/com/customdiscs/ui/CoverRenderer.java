@@ -3,7 +3,6 @@ package com.customdiscs.ui;
 import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.audio.CoverArt;
 import com.customdiscs.data.DiscCacheManager;
-import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.network.DiscNetworking;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.*;
@@ -26,8 +25,6 @@ public final class CoverRenderer {
     private static final Map<String, TexEntry> textures = new LinkedHashMap<>(64, 0.75f, true);
     private static final Set<String> noHiRes = new HashSet<>();
     private static final Set<String> requestedHashes = new HashSet<>();
-    private static final Set<String> requestedTrackArt = new HashSet<>();
-    private static final Set<String> noTrackArt = new HashSet<>();
 
     public static void clear() {
         var manager = Minecraft.getInstance().getTextureManager();
@@ -35,20 +32,12 @@ public final class CoverRenderer {
         textures.clear();
         noHiRes.clear();
         requestedHashes.clear();
-        requestedTrackArt.clear();
-        noTrackArt.clear();
     }
 
     public static void onCacheUpdated(String sha256) {
         if (sha256 == null || sha256.isEmpty()) return;
         noHiRes.removeIf(k -> k.startsWith(sha256 + "@"));
         requestedHashes.remove(sha256);
-        requestedTrackArt.remove(sha256);
-        noTrackArt.remove(sha256);
-        TexEntry oldTrackTexture = textures.remove("track:" + sha256);
-        if (oldTrackTexture != null) {
-            Minecraft.getInstance().getTextureManager().release(oldTrackTexture.id);
-        }
     }
 
     private static void cachePut(String key, TexEntry entry) {
@@ -89,105 +78,6 @@ public final class CoverRenderer {
         var entry = new TexEntry(id, 64);
         cachePut(key, entry);
         return entry;
-    }
-
-    /**
-     * Возвращает настоящую обложку трека из аудиокэша (hi-res JPEG или 64×64
-     * RGB-футер). В отличие от {@link #baseTexture(String)}, не подставляет
-     * декоративную пластинку: {@code null} означает, что обложки нет и на
-     * вертикальной панели бумбокса должно быть только стекло.
-     */
-    public static ResourceLocation trackCoverTexture(DiscTrackData data) {
-        if (data == null || data.sha256() == null || data.sha256().isBlank()) return null;
-        String hash = data.sha256();
-        String key = "track:" + hash;
-        TexEntry hit = textures.get(key);
-        if (hit != null) return hit.id;
-        if (noTrackArt.contains(hash) || requestedTrackArt.contains(hash)) return null;
-
-        var cached = DiscCacheManager.clientCache().touchAndGet(hash);
-        if (cached.isPresent()) {
-            TexEntry loaded = readTrackTexture(cached.get());
-            if (loaded == null) {
-                noTrackArt.add(hash);
-                return null;
-            }
-            cachePut(key, loaded);
-            return loaded.id;
-        }
-
-        if (hash.length() != 64) {
-            noTrackArt.add(hash);
-            return null;
-        }
-        if (requestedTrackArt.add(hash)
-            && Minecraft.getInstance().getConnection() != null) {
-            // В мультиплеере подтягиваем файл, чтобы показать обложку на земле.
-            ClientPlayNetworking.send(new DiscNetworking.RequestAudioC2S(hash));
-        }
-        return null;
-    }
-
-    private static TexEntry readTrackTexture(java.nio.file.Path path) {
-        try (var raf = new RandomAccessFile(path.toFile(), "r")) {
-            CoverArt.HiResImage hiRes = CoverArt.readHiRes(raf);
-            if (hiRes != null) {
-                try {
-                    BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(hiRes.jpegBytes()));
-                    if (decoded != null) {
-                        int side = Math.clamp(Math.min(hiRes.srcSide(), 256), 1, 256);
-                        BufferedImage scaled = decoded;
-                        if (decoded.getWidth() != side || decoded.getHeight() != side) {
-                            scaled = new BufferedImage(side, side, BufferedImage.TYPE_INT_RGB);
-                            var g = scaled.createGraphics();
-                            try {
-                                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-                                    decoded.getWidth() > side
-                                        ? RenderingHints.VALUE_INTERPOLATION_BICUBIC
-                                        : RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                                g.setRenderingHint(RenderingHints.KEY_RENDERING,
-                                    RenderingHints.VALUE_RENDER_QUALITY);
-                                g.drawImage(decoded, 0, 0, side, side, null);
-                            } finally {
-                                g.dispose();
-                            }
-                        }
-                        NativeImage image = new NativeImage(side, side, false);
-                        for (int y = 0; y < side; y++) {
-                            for (int x = 0; x < side; x++) {
-                                int argb = scaled.getRGB(x, y);
-                                int r = (argb >> 16) & 255;
-                                int g = (argb >> 8) & 255;
-                                int b = argb & 255;
-                                image.setPixelRGBA(x, y, 0xFF000000 | (b << 16) | (g << 8) | r);
-                            }
-                        }
-                        var id = Minecraft.getInstance().getTextureManager()
-                            .register("customdiscs_boombox_cover", new DynamicTexture(image));
-                        return new TexEntry(id, side);
-                    }
-                } catch (IOException | RuntimeException ignored) {}
-            }
-
-            byte[] rgb = CoverArt.readFooter(raf);
-            if (rgb == null || rgb.length != CoverArt.SIDE * CoverArt.SIDE * 3) return null;
-            int side = CoverArt.SIDE;
-            NativeImage image = new NativeImage(side, side, false);
-            for (int y = 0; y < side; y++) {
-                for (int x = 0; x < side; x++) {
-                    int p = (y * side + x) * 3;
-                    int r = rgb[p] & 255;
-                    int g = rgb[p + 1] & 255;
-                    int b = rgb[p + 2] & 255;
-                    image.setPixelRGBA(x, y, 0xFF000000 | (b << 16) | (g << 8) | r);
-                }
-            }
-            var id = Minecraft.getInstance().getTextureManager()
-                .register("customdiscs_boombox_cover", new DynamicTexture(image));
-            return new TexEntry(id, side);
-        } catch (IOException | RuntimeException ignored) {
-            return null;
-        }
     }
 
     /** Возвращает текстуру обложки с пропорциональным разрешением, не превышающим исходное изображение. */

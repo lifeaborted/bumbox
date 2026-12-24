@@ -21,8 +21,6 @@ public class CustomDiscsClient implements ClientModInitializer {
         net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register(com.customdiscs.ui.RadioHud::render);
         net.fabricmc.fabric.api.client.rendering.v1.BuiltinItemRendererRegistry.INSTANCE.register(
             CustomDiscsMod.ALBUM_COVER, com.customdiscs.ui.CoverRenderer::render);
-        net.fabricmc.fabric.api.client.rendering.v1.BuiltinItemRendererRegistry.INSTANCE.register(
-            CustomDiscsMod.BOOMBOX, com.customdiscs.ui.BoomboxRenderer::render);
         net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry.register(
             CustomDiscsMod.WALL_COVER, com.customdiscs.ui.WallCoverRenderer::new);
         MenuScreens.register(CustomDiscsMod.DISC_RECORDER_MENU, DiscRecorderScreen::new);
