@@ -21,6 +21,12 @@
   (клиентские, как в VKzaebal). Пластинка хранится в компоненте предмета.
 - Крафт: `IRI / NJN / IRI`, где `I` — железный слиток, `R` — редстоун,
   `N` — нотный блок, `J` — музыкальный автомат.
+- Бумбокс — объёмная 3D-модель, а не плоский спрайт: корпус, два динамика с
+  конусами и пыльниками, кассетный отсек, кнопки, ползунки, ручка и антенна
+  строятся кодом. Когда бумбокс лежит на земле, над корпусом поднимается
+  вертикальная панель с обложкой вставленного трека. Если обложки нет (или
+  пластинка ещё не вставлена), вместо неё показывается полупрозрачная
+  стеклянная вставка в объёмной рамке.
 
 ### Логика эквалайзера
 
@@ -49,10 +55,9 @@ PCM с родной частотой трека. Если частота тре�
 
 | Файл | Назначение |
 | --- | --- |
-| `Makefile` | единая точка входа: `setup`, `assets`, `build`, `test`, `check`, `clean`, `run-client` |
+| `Makefile` | единая точка входа: `setup`, `build`, `test`, `check`, `clean`, `run-client` |
 | `scripts/bootstrap.sh` | ставит Linux JDK 21 и Gradle 8.8 **только** в `~/.local/share/customdiscs-toolchain` |
 | `scripts/build.sh` | копирует исходники в `~/work/customdiscs`, собирает там и экспортирует JAR в `dist/` |
-| `tools/generate_boombox_texture.py` | генерирует текстуру бумбокса (16×16 PNG) без внешних библиотек |
 | `scripts/make-wsl.ps1` | запускает тот же Makefile в Ubuntu из Windows PowerShell |
 | `build.gradle` | версия 1.6.0, JUnit 5, задача `verifyJar` |
 
@@ -120,7 +125,7 @@ bash scripts/build.sh check
 - сохранение/загрузка/валидация `config/customdiscs/boombox.json`.
 
 Задача `verifyJar` дополнительно проверяет, что в remap-JAR вошли классы
-бумбокса, модель, текстура, рецепт и обе локализации.
+бумбокса и его 3D-рендерера, модель, рецепт и обе локализации.
 
 ## Структура исходников
 
@@ -135,10 +140,13 @@ src/main/java/com/customdiscs/
 ├── audio/BoomboxAudioStream.java      # PCM -> EQ -> OpenAL
 ├── audio/BoomboxSoundInstance.java    # звук, следующий за игроком
 ├── audio/BoomboxSettings.java         # config/customdiscs/boombox.json
-└── audio/ClientBoomboxController.java # play/pause/stop, кэш, сохранение настроек
+├── audio/ClientBoomboxController.java # play/pause/stop, кэш, сохранение настроек
+└── ui/BoomboxRenderer.java            # объёмная модель бумбокса и панель с обложкой
 ```
 
-Ассеты: `src/main/resources/assets/customdiscs/{models/item/boombox.json,
-textures/item/boombox.png,lang/*.json}`; рецепт:
+Модель бумбокса использует `minecraft:builtin/entity` и рисуется
+`BoomboxRenderer` без плоской текстуры предмета. Обложка для верхней панели
+читается из аудиокэша трека (hi-res JPEG или 64×64 RGB-футер). Ассеты:
+`src/main/resources/assets/customdiscs/{models/item/boombox.json,lang/*.json}`; рецепт:
 `src/main/resources/data/customdiscs/recipe/boombox.json`.
 # bumbox
