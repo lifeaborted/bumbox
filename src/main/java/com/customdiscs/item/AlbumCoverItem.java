@@ -1,10 +1,16 @@
 package com.customdiscs.item;
 
 import com.customdiscs.CustomDiscsMod;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.context.UseOnContext;
+
+import java.util.List;
 
 public class AlbumCoverItem extends Item {
     public AlbumCoverItem(Properties properties) { super(properties); }
@@ -38,5 +44,10 @@ public class AlbumCoverItem extends Item {
             }
         }
         return InteractionResult.sidedSuccess(level.isClientSide);
+    }
+
+    @Override
+    public void appendHoverText(ItemStack stack, TooltipContext ctx, List<Component> lines, TooltipFlag flag) {
+        lines.add(Component.translatable("tooltip.customdiscs.cover.size", 1, 1).withStyle(ChatFormatting.GRAY));
     }
 }

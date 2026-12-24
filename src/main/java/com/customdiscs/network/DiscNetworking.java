@@ -88,6 +88,14 @@ public final class DiscNetworking {
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
+    public record ClearDiscC2S() implements CustomPacketPayload {
+        public static final Type<ClearDiscC2S> TYPE =
+            new Type<>(ResourceLocation.fromNamespaceAndPath(CustomDiscsMod.MOD_ID, "clear_disc"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ClearDiscC2S> CODEC =
+            StreamCodec.unit(new ClearDiscC2S());
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
     private record QueuedSend(ServerPlayer player, DownloadChunkS2C payload) {}
     private static final Queue<QueuedSend> SEND_QUEUE = new ConcurrentLinkedQueue<>();
 
@@ -140,6 +148,7 @@ public final class DiscNetworking {
         PayloadTypeRegistry.playC2S().register(UploadChunkC2S.TYPE, UploadChunkC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(RequestAudioC2S.TYPE, RequestAudioC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(FinishRecordC2S.TYPE, FinishRecordC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(ClearDiscC2S.TYPE, ClearDiscC2S.CODEC);
         PayloadTypeRegistry.playS2C().register(DownloadChunkS2C.TYPE, DownloadChunkS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(PlayDiscS2C.TYPE, PlayDiscS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(StopDiscS2C.TYPE, StopDiscS2C.CODEC);

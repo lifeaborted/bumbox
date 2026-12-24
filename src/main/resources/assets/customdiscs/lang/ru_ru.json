@@ -39,5 +39,9 @@
   "gui.customdiscs.boombox.preset.pop": "Поп",
   "gui.customdiscs.boombox.preset.electronic": "Электроника",
   "gui.customdiscs.boombox.preset.classical": "Классика",
-  "gui.customdiscs.boombox.preset.custom": "Свой"
+  "gui.customdiscs.boombox.preset.custom": "Свой",
+  "gui.customdiscs.boombox.repeat.on": "Повт: вкл",
+  "gui.customdiscs.boombox.repeat.off": "Повт: вык",
+  "gui.customdiscs.recorder.clear": "Очистить",
+  "tooltip.customdiscs.cover.size": "Размер: %dx%d"
 }

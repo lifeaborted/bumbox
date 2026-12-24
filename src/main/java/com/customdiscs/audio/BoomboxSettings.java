@@ -19,9 +19,13 @@ public final class BoomboxSettings {
 
     private BoomboxSettings() {}
 
-    public record Snapshot(EqualizerState equalizer, float volume) {
+    public record Snapshot(EqualizerState equalizer, float volume, boolean repeat) {
+        public Snapshot(EqualizerState equalizer, float volume) {
+            this(equalizer, volume, false);
+        }
+
         public static Snapshot defaults() {
-            return new Snapshot(EqualizerState.defaults(), DEFAULT_VOLUME);
+            return new Snapshot(EqualizerState.defaults(), DEFAULT_VOLUME, false);
         }
     }
 
@@ -46,13 +50,19 @@ public final class BoomboxSettings {
                 ? root.get("volume").getAsFloat() : DEFAULT_VOLUME;
             if (!Float.isFinite(volume)) volume = DEFAULT_VOLUME;
             volume = Math.max(0.0f, Math.min(1.0f, volume));
-            return new Snapshot(state, volume);
+            boolean repeat = root.has("repeat") && root.get("repeat").isJsonPrimitive()
+                && root.get("repeat").getAsBoolean();
+            return new Snapshot(state, volume, repeat);
         } catch (Exception ignored) {
             return Snapshot.defaults();
         }
     }
 
     public static void save(Path file, EqualizerState state, float volume) throws IOException {
+        save(file, state, volume, false);
+    }
+
+    public static void save(Path file, EqualizerState state, float volume, boolean repeat) throws IOException {
         Path parent = file.toAbsolutePath().getParent();
         if (parent != null) Files.createDirectories(parent);
 
@@ -60,6 +70,7 @@ public final class BoomboxSettings {
         root.addProperty("enabled", state.enabled());
         root.addProperty("preset", state.preset());
         root.addProperty("volume", Math.max(0.0f, Math.min(1.0f, volume)));
+        root.addProperty("repeat", repeat);
         JsonArray gains = new JsonArray();
         for (float gain : state.gainsDb()) {
             gains.add(gain);

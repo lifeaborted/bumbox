@@ -41,6 +41,14 @@ public final class BoomboxAudioStream implements AudioStream {
         return paused;
     }
 
+    public byte[] cover() {
+        return source.cover();
+    }
+
+    public void spectrum(double seconds, float[] bars) {
+        source.spectrum(seconds, bars);
+    }
+
     @Override
     public AudioFormat getFormat() {
         return source.getFormat();
@@ -48,25 +56,15 @@ public final class BoomboxAudioStream implements AudioStream {
 
     @Override
     public ByteBuffer read(int size) throws IOException {
-        if (paused) {
-            int bytes = Math.max(2, size - (size & 1));
-            ByteBuffer silence = ByteBuffer.allocateDirect(bytes);
-            silence.limit(bytes);
-            return silence;
-        }
-
         ByteBuffer pcm = source.read(size);
         EqualizerState state = stateSupplier.get();
-        float[] gains = null;
         if (state.revision() != appliedRevision) {
-            gains = state.gainsDb();
-            equalizer.setGains(gains);
+            equalizer.setGains(state.gainsDb());
             appliedRevision = state.revision();
         }
         appliedEnabled = state.enabled();
         if (!appliedEnabled) return pcm;
 
-        int channels = source.getFormat().getChannels();
         int sampleCount = pcm.remaining() / Short.BYTES;
         if (sampleCount == 0) return pcm;
 
@@ -74,17 +72,18 @@ public final class BoomboxAudioStream implements AudioStream {
             scratch = new float[sampleCount];
         }
         pcm.order(ByteOrder.LITTLE_ENDIAN);
+        int base = pcm.position();
         for (int i = 0; i < sampleCount; i++) {
-            scratch[i] = pcm.getShort(i * Short.BYTES) / 32768.0f;
+            scratch[i] = pcm.getShort(base + i * Short.BYTES) / 32768.0f;
         }
 
-        equalizer.process(scratch);
+        equalizer.process(scratch, sampleCount);
 
         for (int i = 0; i < sampleCount; i++) {
             int value = Math.round(scratch[i] * 32768.0f);
             if (value > Short.MAX_VALUE) value = Short.MAX_VALUE;
             if (value < Short.MIN_VALUE) value = Short.MIN_VALUE;
-            pcm.putShort(i * Short.BYTES, (short) value);
+            pcm.putShort(base + i * Short.BYTES, (short) value);
         }
         return pcm;
     }

@@ -4,10 +4,12 @@ import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.network.DiscNetworking;
+import com.customdiscs.ui.RadioHud;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,18 +19,18 @@ import java.nio.file.Path;
 
 /**
  * Клиентский проигрыватель бумбокса: проигрывает пластинку из инвентаря, даже
- * когда GUI закрыт. Состояние EQ/громкости — личное для клиента и сохраняется
- * в config/customdiscs/boombox.json. Состав бумбокса и вставленная пластинка
- * синхронизируются сервером через компоненты предмета и BoomboxMenu.
+ * когда GUI закрыт или предмет перекладывается между слотами.
  */
 public final class ClientBoomboxController {
     private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     private static final long REVISION_STEP = 1L;
+    private static final int INVENTORY_GRACE_TICKS = 40;
 
     private static boolean initialized;
     private static long revision;
     private static EqualizerState equalizer = EqualizerState.defaults();
     private static float volume = BoomboxSettings.DEFAULT_VOLUME;
+    private static boolean repeat;
     private static boolean dirty;
     private static int idleSaveTicks;
 
@@ -41,7 +43,7 @@ public final class ClientBoomboxController {
         final DiscTrackData data;
         final BoomboxSoundInstance sound;
         boolean paused;
-        int inventoryGraceTicks = 20;
+        int inventoryGraceTicks = INVENTORY_GRACE_TICKS;
         int activeGraceTicks = 20;
         int loadingGraceTicks = 1200;
 
@@ -60,6 +62,7 @@ public final class ClientBoomboxController {
         revision = snapshot.equalizer().revision();
         equalizer = snapshot.equalizer();
         volume = snapshot.volume();
+        repeat = snapshot.repeat();
     }
 
     private static Path settingsPath() {
@@ -79,6 +82,22 @@ public final class ClientBoomboxController {
     public static float volume() {
         initialize();
         return volume;
+    }
+
+    public static boolean repeat() {
+        initialize();
+        return repeat;
+    }
+
+    public static void setRepeat(boolean value) {
+        initialize();
+        if (repeat == value) return;
+        repeat = value;
+        markDirty();
+    }
+
+    public static void toggleRepeat() {
+        setRepeat(!repeat());
     }
 
     public static void setEnabled(boolean enabled) {
@@ -128,7 +147,7 @@ public final class ClientBoomboxController {
     public static void saveNow() {
         if (!initialized || !dirty) return;
         try {
-            BoomboxSettings.save(settingsPath(), equalizer, volume);
+            BoomboxSettings.save(settingsPath(), equalizer, volume, repeat);
             dirty = false;
             idleSaveTicks = 0;
         } catch (IOException ex) {
@@ -190,21 +209,22 @@ public final class ClientBoomboxController {
     private static void startNow(DiscTrackData data, Path path) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) return;
-        Player player = mc.player;
         BoomboxSoundInstance sound = new BoomboxSoundInstance(
-            path, 0L, ClientBoomboxController::equalizer,
-            player.getX(), player.getY() + 1.0, player.getZ()
+            path, 0L, ClientBoomboxController::equalizer, 0.0, 0.0, 0.0
         );
         sound.setBoomboxVolume(volume);
         session = new Session(data, sound);
         mc.getSoundManager().play(sound);
+        RadioHud.startBoombox(data, sound, 0L);
     }
 
     public static void stopActive() {
         pending = null;
+        RadioHud.stopBoombox();
         if (session != null) {
             BoomboxSoundInstance sound = session.sound;
             session = null;
+            sound.markStopped();
             Minecraft.getInstance().getSoundManager().stop(sound);
         }
     }
@@ -233,23 +253,34 @@ public final class ClientBoomboxController {
             if (!mc.getSoundManager().isActive(session.sound)) {
                 if (session.sound.decoded() == null) {
                     // VKRA декодируется целиком в фоне; ждём поток до 60 секунд.
-                    if (--session.loadingGraceTicks <= 0) session = null;
+                    if (--session.loadingGraceTicks <= 0) {
+                        RadioHud.stopBoombox();
+                        session = null;
+                    }
+                } else if (session.paused) {
+                    // Пока трек на паузе, не сбрасываем сессию.
+                    session.activeGraceTicks = 20;
                 } else if (--session.activeGraceTicks <= 0) {
-                    // Поток уже создан, но SoundManager мог ещё не активировать звук;
-                    // после секундного запаса считаем трек завершённым/сбойным.
+                    DiscTrackData finished = session.data;
+                    boolean shouldRepeat = repeat && inventoryHasBoomboxWithTrack(mc.player, finished);
+                    RadioHud.stopBoombox();
                     session = null;
+                    if (shouldRepeat) {
+                        var cached = DiscCacheManager.clientCache().touchAndGet(finished.sha256());
+                        if (cached.isPresent()) {
+                            startNow(finished, cached.get());
+                        }
+                    }
                 }
             } else {
                 session.activeGraceTicks = 20;
                 session.loadingGraceTicks = 1200;
-                Player player = mc.player;
-                session.sound.follow(player.getX(), player.getY() + 1.0, player.getZ());
                 session.sound.setBoomboxVolume(volume);
                 BoomboxAudioStream stream = session.sound.decoded();
                 if (stream != null) stream.setPaused(session.paused);
-                if (session.inventoryGraceTicks > 0) {
-                    session.inventoryGraceTicks--;
-                } else if (!inventoryHasBoomboxWithTrack(mc.player, session.data)) {
+                if (inventoryHasBoomboxWithTrack(mc.player, session.data)) {
+                    session.inventoryGraceTicks = INVENTORY_GRACE_TICKS;
+                } else if (--session.inventoryGraceTicks <= 0) {
                     stopActive();
                 }
             }
@@ -259,17 +290,24 @@ public final class ClientBoomboxController {
     }
 
     private static boolean inventoryHasBoomboxWithTrack(Player player, DiscTrackData data) {
+        if (isBoomboxWithTrack(player.containerMenu.getCarried(), data)) return true;
         for (ItemStack stack : player.getInventory().items) {
             if (isBoomboxWithTrack(stack, data)) return true;
         }
         for (ItemStack stack : player.getInventory().offhand) {
             if (isBoomboxWithTrack(stack, data)) return true;
         }
+        for (ItemStack stack : player.getInventory().armor) {
+            if (isBoomboxWithTrack(stack, data)) return true;
+        }
+        for (Slot slot : player.containerMenu.slots) {
+            if (isBoomboxWithTrack(slot.getItem(), data)) return true;
+        }
         return false;
     }
 
     private static boolean isBoomboxWithTrack(ItemStack stack, DiscTrackData data) {
-        if (!stack.is(CustomDiscsMod.BOOMBOX)) return false;
+        if (stack.isEmpty() || !stack.is(CustomDiscsMod.BOOMBOX)) return false;
         DiscTrackData stored = stack.get(CustomDiscsMod.BOOMBOX_TRACK);
         return stored != null && stored.sha256().equals(data.sha256());
     }

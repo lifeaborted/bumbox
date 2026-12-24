@@ -43,6 +43,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
 
     private Button playButton;
     private Button stopButton;
+    private Button repeatButton;
     private Button eqButton;
     private Button presetButton;
     private Button resetButton;
@@ -66,6 +67,10 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         stopButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.stop"), b -> ClientBoomboxController.stopActive()
             ).bounds(x + 276, y + 13, 72, 18).build());
+        repeatButton = addRenderableWidget(Button.builder(
+                Component.translatable("gui.customdiscs.boombox.repeat.off"),
+                b -> ClientBoomboxController.toggleRepeat()
+            ).bounds(x + 286, y + 32, 62, 13).build());
         eqButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.eq.off"),
                 b -> ClientBoomboxController.toggleEnabled()
@@ -113,6 +118,8 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             playButton.setMessage(Component.translatable("gui.customdiscs.boombox.play"));
         }
         stopButton.active = hasDisc && ClientBoomboxController.isCurrent(data);
+        repeatButton.setMessage(Component.translatable(ClientBoomboxController.repeat()
+            ? "gui.customdiscs.boombox.repeat.on" : "gui.customdiscs.boombox.repeat.off"));
         eqButton.setMessage(Component.translatable(eq.enabled()
             ? "gui.customdiscs.boombox.eq.on" : "gui.customdiscs.boombox.eq.off"));
         String presetKey = eq.preset().equalsIgnoreCase(EqualizerState.CUSTOM_PRESET)
@@ -160,7 +167,9 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         refreshState();
         super.render(graphics, mouseX, mouseY, partialTick);
         renderEqualizer(graphics);
-        renderTooltips(graphics, mouseX, mouseY);
+        if (!renderTooltips(graphics, mouseX, mouseY)) {
+            renderTooltip(graphics, mouseX, mouseY);
+        }
     }
 
     @Override
@@ -262,19 +271,21 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         }
     }
 
-    private void renderTooltips(GuiGraphics graphics, int mouseX, int mouseY) {
+    private boolean renderTooltips(GuiGraphics graphics, int mouseX, int mouseY) {
         int band = draggedBand >= 0 ? draggedBand : isHoveringBand(mouseX - leftPos, mouseY - topPos);
         if (band >= 0) {
             EqualizerState eq = ClientBoomboxController.equalizer();
             String line = String.format(Locale.ROOT, "%s — %+.0f дБ",
                 bandLabelFull(band), eq.gainDb(band));
             graphics.renderTooltip(font, font.split(Component.literal(line), 170), mouseX, mouseY);
-            return;
+            return true;
         }
         if (isHoveringVolume(mouseX - leftPos, mouseY - topPos)) {
             String line = Component.translatable("gui.customdiscs.boombox.volume.tip").getString();
             graphics.renderTooltip(font, font.split(Component.literal(line), 170), mouseX, mouseY);
+            return true;
         }
+        return false;
     }
 
     @Override

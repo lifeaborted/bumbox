@@ -49,6 +49,19 @@ public class DiscRecorderMenu extends AbstractContainerMenu {
         return true;
     }
 
+    public DiscTrackData recordedDiscData() {
+        ItemStack stack = discSlot.getItem(0);
+        if (!stack.is(CustomDiscsMod.RECORDED_DISC)) return null;
+        return stack.get(CustomDiscsMod.DISC_TRACK_DATA);
+    }
+
+    public boolean clearDiscToBlank() {
+        if (recordedDiscData() == null) return false;
+        discSlot.setItem(0, new ItemStack(CustomDiscsMod.BLANK_DISC));
+        broadcastChanges();
+        return true;
+    }
+
     @Override
     public ItemStack quickMoveStack(Player player, int idx) {
         Slot slot = slots.get(idx);

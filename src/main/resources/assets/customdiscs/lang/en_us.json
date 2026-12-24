@@ -39,5 +39,9 @@
   "gui.customdiscs.boombox.preset.pop": "Pop",
   "gui.customdiscs.boombox.preset.electronic": "Electronic",
   "gui.customdiscs.boombox.preset.classical": "Classical",
-  "gui.customdiscs.boombox.preset.custom": "Custom"
+  "gui.customdiscs.boombox.preset.custom": "Custom",
+  "gui.customdiscs.boombox.repeat.on": "Repeat: on",
+  "gui.customdiscs.boombox.repeat.off": "Repeat: off",
+  "gui.customdiscs.recorder.clear": "Clear",
+  "tooltip.customdiscs.cover.size": "Size: %dx%d"
 }

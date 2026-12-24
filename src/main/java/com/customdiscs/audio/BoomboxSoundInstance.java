@@ -2,9 +2,11 @@ package com.customdiscs.audio;
 
 import com.customdiscs.CustomDiscsMod;
 import net.minecraft.Util;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.AbstractSoundInstance;
 import net.minecraft.client.resources.sounds.Sound;
 import net.minecraft.client.resources.sounds.SoundInstance;
+import net.minecraft.client.resources.sounds.TickableSoundInstance;
 import net.minecraft.client.sounds.AudioStream;
 import net.minecraft.client.sounds.SoundBufferLibrary;
 import net.minecraft.client.sounds.SoundManager;
@@ -12,16 +14,17 @@ import net.minecraft.client.sounds.WeighedSoundEvents;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.valueproviders.ConstantFloat;
+import net.minecraft.world.entity.player.Player;
 
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 
 /**
- * Звук бумбокса в инвентаре. В отличие от CustomDiscSoundInstance не привязан
- * к BlockPos: позиция обновляется каждый тик и следует за владельцем.
+ * Личный звук бумбокса в инвентаре. Реализует TickableSoundInstance, чтобы
+ * SoundEngine каждый тик обновлял громкость и позицию на клиенте.
  */
-public final class BoomboxSoundInstance extends AbstractSoundInstance {
+public final class BoomboxSoundInstance extends AbstractSoundInstance implements TickableSoundInstance {
     private static final ResourceLocation STREAM_ID =
         ResourceLocation.fromNamespaceAndPath(CustomDiscsMod.MOD_ID, "boombox_stream");
 
@@ -30,6 +33,7 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance {
     private final Supplier<EqualizerState> stateSupplier;
     private volatile BoomboxAudioStream decoded;
     private volatile boolean paused;
+    private volatile boolean stopped;
 
     public BoomboxSoundInstance(Path audioFile, long startTicksOffset,
                                 Supplier<EqualizerState> stateSupplier,
@@ -38,15 +42,15 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance {
         this.audioFile = audioFile;
         this.startTicksOffset = Math.max(0L, startTicksOffset);
         this.stateSupplier = stateSupplier;
-        this.x = x;
-        this.y = y;
-        this.z = z;
+        this.x = 0.0;
+        this.y = 0.0;
+        this.z = 0.0;
         this.looping = false;
         this.delay = 0;
         this.volume = 1.0f;
         this.pitch = 1.0f;
-        this.attenuation = Attenuation.LINEAR;
-        this.relative = false;
+        this.attenuation = Attenuation.NONE;
+        this.relative = true;
     }
 
     public BoomboxAudioStream decoded() {
@@ -59,10 +63,29 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance {
         if (stream != null) stream.setPaused(paused);
     }
 
-    public void follow(double x, double y, double z) {
-        this.x = x;
-        this.y = y;
-        this.z = z;
+    public boolean isPaused() {
+        return paused;
+    }
+
+    public void markStopped() {
+        this.stopped = true;
+    }
+
+    @Override
+    public boolean isStopped() {
+        return stopped;
+    }
+
+    @Override
+    public void tick() {
+        Player player = Minecraft.getInstance().player;
+        if (player == null) {
+            this.stopped = true;
+            return;
+        }
+        this.volume = ClientBoomboxController.volume();
+        BoomboxAudioStream stream = decoded;
+        if (stream != null) stream.setPaused(paused);
     }
 
     public void setBoomboxVolume(float value) {

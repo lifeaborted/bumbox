@@ -121,10 +121,16 @@ public final class BoomboxMenu extends AbstractContainerMenu {
             return sourceStack;
         }
         if (owner == null) return ItemStack.EMPTY;
+        if (isSameBoombox(owner.containerMenu.getCarried())) {
+            return owner.containerMenu.getCarried();
+        }
         for (ItemStack candidate : owner.getInventory().items) {
             if (isSameBoombox(candidate)) return candidate;
         }
         for (ItemStack candidate : owner.getInventory().offhand) {
+            if (isSameBoombox(candidate)) return candidate;
+        }
+        for (ItemStack candidate : owner.getInventory().armor) {
             if (isSameBoombox(candidate)) return candidate;
         }
         return ItemStack.EMPTY;

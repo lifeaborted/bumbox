@@ -160,6 +160,14 @@ public class CustomDiscsMod implements ModInitializer {
             })
         );
 
+        ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.ClearDiscC2S.TYPE, (payload, ctx) ->
+            ctx.server().execute(() -> {
+                if (ctx.player().containerMenu instanceof DiscRecorderMenu menu) {
+                    menu.clearDiscToBlank();
+                }
+            })
+        );
+
         ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.RequestAudioC2S.TYPE, (payload, ctx) ->
             ctx.server().execute(() -> {
                 byte[] bytes = DiscCacheManager.serverCache().readAllBytes(payload.sha256());

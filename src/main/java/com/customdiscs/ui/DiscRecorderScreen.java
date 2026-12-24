@@ -28,6 +28,7 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
     private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     private EditBox urlBox;
     private Button recordButton;
+    private Button clearButton;
     private volatile String statusText = "Вставьте чистую пластинку и ссылку";
     private volatile float progress = 0f;
     private volatile boolean busy = false;
@@ -48,12 +49,30 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
         addRenderableWidget(urlBox);
 
         recordButton = Button.builder(Component.literal("Записать"), btn -> startRecording())
-            .bounds(x + 34, y + 42, 66, 20).build();
+            .bounds(x + 34, y + 42, 54, 20).build();
         addRenderableWidget(recordButton);
 
-        addRenderableWidget(Button.builder(Component.literal("Аккаунты"),
+        clearButton = Button.builder(Component.translatable("gui.customdiscs.recorder.clear"), btn -> clearDisc())
+            .bounds(x + 90, y + 42, 48, 20).build();
+        addRenderableWidget(clearButton);
+
+        addRenderableWidget(Button.builder(Component.literal("Акк."),
                 btn -> minecraft.setScreen(new AuthScreen(this)))
-            .bounds(x + 104, y + 42, 64, 20).build());
+            .bounds(x + 140, y + 42, 28, 20).build());
+    }
+
+    private void clearDisc() {
+        if (busy) return;
+        DiscTrackData data = menu.recordedDiscData();
+        if (data == null) return;
+        String url = data.sourceUrl();
+        if (url != null && !url.isBlank()) {
+            urlBox.setValue(url);
+            minecraft.keyboardHandler.setClipboard(url);
+        }
+        ClientPlayNetworking.send(new DiscNetworking.ClearDiscC2S());
+        statusText = "Ссылка извлечена, пластинка очищена";
+        progress = 0f;
     }
 
     private void startRecording() {
@@ -147,6 +166,9 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        if (clearButton != null) {
+            clearButton.active = !busy && menu.recordedDiscData() != null;
+        }
         super.render(g, mouseX, mouseY, partialTick);
         renderTooltip(g, mouseX, mouseY);
         if (mouseX >= leftPos + 8 && mouseX <= leftPos + 168 && mouseY >= topPos + 70 && mouseY <= topPos + 83) {

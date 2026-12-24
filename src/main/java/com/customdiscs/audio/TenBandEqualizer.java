@@ -74,7 +74,14 @@ public final class TenBandEqualizer {
 
     /** Обрабатывает interleaved-буфер float PCM на месте. */
     public void process(float[] interleaved) {
-        int frameCount = interleaved.length / channels;
+        process(interleaved, interleaved.length);
+    }
+
+    /** Обрабатывает первые sampleCount сэмплов interleaved-буфера float PCM на месте. */
+    public void process(float[] interleaved, int sampleCount) {
+        int clampedCount = Math.max(0, Math.min(interleaved.length, sampleCount));
+        int frameCount = clampedCount / channels;
+        if (frameCount <= 0) return;
         for (int band = 0; band < BAND_COUNT; band++) {
             if (!active[band]) continue;
             filters[band].process(interleaved, frameCount);
@@ -83,14 +90,14 @@ public final class TenBandEqualizer {
 
     private static final class BandFilter {
         private final int channels;
-        private final float[] r1;
-        private final float[] r2;
-        private float b0, b1, b2, a1, a2;
+        private final double[] r1;
+        private final double[] r2;
+        private double b0, b1, b2, a1, a2;
 
         private BandFilter(int channels) {
             this.channels = channels;
-            this.r1 = new float[channels];
-            this.r2 = new float[channels];
+            this.r1 = new double[channels];
+            this.r2 = new double[channels];
         }
 
         private void configure(int sampleRate, double frequency, double gainDb, double q) {
@@ -100,29 +107,29 @@ public final class TenBandEqualizer {
             double alpha = sinW / (2.0 * q);
             double a = Math.pow(10.0, gainDb / 40.0);
             double a0 = 1.0 + alpha / a;
-            b0 = (float) ((1.0 + alpha * a) / a0);
-            b1 = (float) (-2.0 * cosW / a0);
-            b2 = (float) ((1.0 - alpha * a) / a0);
-            a1 = (float) (-2.0 * cosW / a0);
-            a2 = (float) ((1.0 - alpha / a) / a0);
+            b0 = (1.0 + alpha * a) / a0;
+            b1 = (-2.0 * cosW) / a0;
+            b2 = (1.0 - alpha * a) / a0;
+            a1 = (-2.0 * cosW) / a0;
+            a2 = (1.0 - alpha / a) / a0;
         }
 
         private void process(float[] buffer, int frameCount) {
             for (int frame = 0; frame < frameCount; frame++) {
                 int offset = frame * channels;
                 for (int c = 0; c < channels; c++) {
-                    float x = buffer[offset + c];
-                    float y = b0 * x + r1[c];
+                    double x = buffer[offset + c];
+                    double y = b0 * x + r1[c];
                     r1[c] = b1 * x - a1 * y + r2[c];
                     r2[c] = b2 * x - a2 * y;
-                    buffer[offset + c] = y;
+                    buffer[offset + c] = (float) y;
                 }
             }
         }
 
         private void reset() {
-            java.util.Arrays.fill(r1, 0.0f);
-            java.util.Arrays.fill(r2, 0.0f);
+            java.util.Arrays.fill(r1, 0.0);
+            java.util.Arrays.fill(r2, 0.0);
         }
     }
 }
