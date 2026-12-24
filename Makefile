@@ -8,13 +8,12 @@ TOOLCHAIN_DIR ?= $(HOME)/.local/share/customdiscs-toolchain
 WORK_DIR ?= $(HOME)/work/customdiscs
 export TOOLCHAIN_DIR WORK_DIR
 
-.PHONY: help setup assets build test check jar sync clean run-client
+.PHONY: help setup build test check jar sync clean run-client
 
 help:
 	@printf '%s\n' \
 	  'Custom Discs — сборка в WSL:' \
 	  '  make setup       установить локальные JDK 21 и Gradle 8.8 в ~/.local/share/customdiscs-toolchain' \
-	  '  make assets      перегенерировать текстуру бумбокса из tools/generate_boombox_texture.py' \
 	  '  make build       собрать мод; готовый JAR появится в dist/' \
 	  '  make test        запустить модульные тесты DSP и модели данных' \
 	  '  make check       test + сборка + проверка содержимого JAR' \
@@ -26,9 +25,6 @@ help:
 
 setup:
 	@bash scripts/bootstrap.sh
-
-assets:
-	@python3 tools/generate_boombox_texture.py
 
 build:
 	@bash scripts/bootstrap.sh --quiet
