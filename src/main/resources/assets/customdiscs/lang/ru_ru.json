@@ -42,6 +42,14 @@
   "gui.customdiscs.boombox.preset.custom": "Свой",
   "gui.customdiscs.boombox.repeat.on": "Повт: вкл",
   "gui.customdiscs.boombox.repeat.off": "Повт: вык",
+  "item.customdiscs.record_player": "Проигрыватель",
+  "block.customdiscs.record_player": "Проигрыватель",
+  "container.customdiscs.record_player": "Проигрыватель",
+  "gui.customdiscs.record_player.empty": "Пластинка не вставлена",
+  "gui.customdiscs.record_player.empty.hint": "Положите записанную пластинку в слот слева",
+  "gui.customdiscs.record_player.hint": "Пластинка заиграет автоматически",
+  "gui.customdiscs.record_player.playing": "Играет для всех поблизости",
+  "gui.customdiscs.record_player.unknown_artist": "Неизвестный исполнитель",
   "gui.customdiscs.recorder.clear": "Очистить",
   "tooltip.customdiscs.cover.size": "Размер: %dx%d"
 }

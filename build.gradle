@@ -57,14 +57,25 @@ tasks.register('verifyJar') {
             'com/customdiscs/item/BoomboxItem.class',
             'com/customdiscs/menu/BoomboxMenu.class',
             'com/customdiscs/ui/BoomboxScreen.class',
+            'com/customdiscs/block/RecordPlayerBlock.class',
+            'com/customdiscs/block/RecordPlayerBlockEntity.class',
+            'com/customdiscs/block/RecordPlayerMenu.class',
+            'com/customdiscs/ui/RecordPlayerRenderer.class',
+            'com/customdiscs/ui/RecordPlayerScreen.class',
             'com/customdiscs/audio/ClientBoomboxController.class',
             'com/customdiscs/audio/BoomboxAudioStream.class',
             'com/customdiscs/audio/TenBandEqualizer.class',
             'assets/customdiscs/models/item/boombox.json',
             'assets/customdiscs/textures/item/boombox.png',
+            'assets/customdiscs/models/block/record_player.json',
+            'assets/customdiscs/models/item/record_player.json',
+            'assets/customdiscs/textures/block/record_player_front.png',
+            'assets/customdiscs/textures/block/record_player_top.png',
+            'assets/customdiscs/textures/block/record_player_vinyl.png',
             'assets/customdiscs/lang/ru_ru.json',
             'assets/customdiscs/lang/en_us.json',
-            'data/customdiscs/recipe/boombox.json'
+            'data/customdiscs/recipe/boombox.json',
+            'data/customdiscs/recipe/record_player.json'
         ]
         def zip = new java.util.zip.ZipFile(jarFile)
         try {

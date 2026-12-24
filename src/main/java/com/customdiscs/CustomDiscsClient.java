@@ -8,10 +8,14 @@ import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.network.DiscNetworking;
 import com.customdiscs.ui.DiscRecorderScreen;
 import com.customdiscs.ui.BoomboxScreen;
+import com.customdiscs.ui.RecordPlayerCoverTextures;
+import com.customdiscs.ui.RecordPlayerRenderer;
+import com.customdiscs.ui.RecordPlayerScreen;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.rendering.v1.BlockEntityRendererRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.ColorProviderRegistry;
 import net.minecraft.client.gui.screens.MenuScreens;
 
@@ -23,8 +27,11 @@ public class CustomDiscsClient implements ClientModInitializer {
             CustomDiscsMod.ALBUM_COVER, com.customdiscs.ui.CoverRenderer::render);
         net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry.register(
             CustomDiscsMod.WALL_COVER, com.customdiscs.ui.WallCoverRenderer::new);
+        BlockEntityRendererRegistry.register(
+            CustomDiscsMod.RECORD_PLAYER_BLOCK_ENTITY, RecordPlayerRenderer::new);
         MenuScreens.register(CustomDiscsMod.DISC_RECORDER_MENU, DiscRecorderScreen::new);
         MenuScreens.register(CustomDiscsMod.BOOMBOX_MENU, BoomboxScreen::new);
+        MenuScreens.register(CustomDiscsMod.RECORD_PLAYER_MENU, RecordPlayerScreen::new);
         ClientTickEvents.END_CLIENT_TICK.register(client -> ClientBoomboxController.tick());
 
         ColorProviderRegistry.ITEM.register((stack, tintIndex) -> {
@@ -39,6 +46,7 @@ public class CustomDiscsClient implements ClientModInitializer {
             );
             if (done) {
                 ctx.client().execute(() -> {
+                    RecordPlayerCoverTextures.onCacheUpdated(payload.sha256());
                     ClientAudioController.onFileDownloaded(payload.sha256());
                     ClientBoomboxController.onFileDownloaded(payload.sha256());
                 });
@@ -59,6 +67,7 @@ public class CustomDiscsClient implements ClientModInitializer {
                 ClientAudioController.stopAll();
                 ClientBoomboxController.handleDisconnect();
                 com.customdiscs.ui.CoverRenderer.clear();
+                RecordPlayerCoverTextures.clear();
             })
         );
     }

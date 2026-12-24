@@ -21,6 +21,17 @@
   (клиентские, как в VKzaebal). Пластинка хранится в компоненте предмета.
 - Крафт: `IRI / NJN / IRI`, где `I` — железный слиток, `R` — редстоун,
   `N` — нотный блок, `J` — музыкальный автомат.
+- Отдельный предмет-блок `customdiscs:record_player` («Проигрыватель») не
+  заменяет бумбокс: бумбокс остался прежним портативным предметом. Новый
+  проигрыватель ставится в мире как обычный блок, поворачивается лицом к
+  игроку и открывает меню со слотом записанной пластинки и инвентарём — как
+  верстак. Вставленная пластинка автоматически играет для всех игроков в
+  радиусе 64 блоков, а при извлечении или поломке блока звук останавливается.
+- Модель проигрывателя — объёмный винтажный деревянный корпус с латунными
+  накладками, динамиком, вертушкой, тонармом, ручками и верхней вертикальной
+  рамой. В окне рамы с двух сторон показывается настоящая обложка трека из
+  аудиокэша; если обложки нет или пластинка не вставлена, окно остаётся
+  полупрозрачной стеклянной панелью.
 
 ### Логика эквалайзера
 
@@ -53,6 +64,7 @@ PCM с родной частотой трека. Если частота тре�
 | `scripts/bootstrap.sh` | ставит Linux JDK 21 и Gradle 8.8 **только** в `~/.local/share/customdiscs-toolchain` |
 | `scripts/build.sh` | копирует исходники в `~/work/customdiscs`, собирает там и экспортирует JAR в `dist/` |
 | `tools/generate_boombox_texture.py` | генерирует текстуру бумбокса (16×16 PNG) без внешних библиотек |
+| `tools/generate_record_player_texture.py` | генерирует HD-текстуры нового блочного проигрывателя (32–128 px) без внешних библиотек |
 | `scripts/make-wsl.ps1` | запускает тот же Makefile в Ubuntu из Windows PowerShell |
 | `build.gradle` | версия 1.6.0, JUnit 5, задача `verifyJar` |
 
@@ -107,6 +119,18 @@ bash scripts/build.sh check
 4. Настройте полосы мышью/колесом или выберите пресет кнопкой «Пресет».
 5. Закройте экран — воспроизведение продолжится, пока бумбокс в инвентаре.
 
+### Отдельный блочный проигрыватель
+
+1. Скрафтите `customdiscs:record_player` по схеме ` P / PJP / BRB`, где `P` —
+   любые доски, `J` — музыкальный автомат, `B` — железный слиток, `R` —
+   редстоун, или возьмите его во вкладке «Функциональные блоки».
+2. Поставьте проигрыватель на землю и нажмите по нему ПКМ — откроется меню со
+   слотом пластинки.
+3. Положите записанную пластинку в слот: трек заиграет автоматически и будет
+   слышен всем игрокам поблизости. На верхней панели появится обложка трека;
+   без обложки или без пластинки там показывается стекло.
+4. Заберите пластинку из слота или сломайте блок, чтобы остановить музыку.
+
 ## Проверка
 
 `make check` запускает 12 JUnit-тестов:
@@ -129,6 +153,11 @@ src/main/java/com/customdiscs/
 ├── item/BoomboxItem.java              # предмет, ПКМ -> меню, тултип
 ├── menu/BoomboxMenu.java              # слот пластинки + запись в компонент предмета
 ├── ui/BoomboxScreen.java              # GUI, ползунки EQ, транспорт
+├── block/RecordPlayerBlock.java       # отдельный блок-проигрыватель, ПКМ -> меню
+├── block/RecordPlayerBlockEntity.java # слот пластинки, звук для игроков рядом
+├── block/RecordPlayerMenu.java        # меню-верстак проигрывателя
+├── ui/RecordPlayerScreen.java         # экран слота и сведений о треке
+├── ui/RecordPlayerRenderer.java       # обложка/стекло в верхней панели блока
 ├── audio/TenBandEqualizer.java        # перенесённые peak-биквады VKzaebal
 ├── audio/EqualizerPresets.java        # частоты, Q, 9 пресетов
 ├── audio/EqualizerState.java          # неизменяемый снимок настроек
@@ -138,7 +167,13 @@ src/main/java/com/customdiscs/
 └── audio/ClientBoomboxController.java # play/pause/stop, кэш, сохранение настроек
 ```
 
-Ассеты: `src/main/resources/assets/customdiscs/{models/item/boombox.json,
+Ассеты бумбокса: `src/main/resources/assets/customdiscs/{models/item/boombox.json,
 textures/item/boombox.png,lang/*.json}`; рецепт:
 `src/main/resources/data/customdiscs/recipe/boombox.json`.
+
+У проигрывателя собственные HD-текстуры
+`src/main/resources/assets/customdiscs/textures/block/record_player_*.png`,
+модель `models/block/record_player.json`, blockstate `blockstates/record_player.json`,
+иконка `models/item/record_player.json`, рецепт и loot table
+`data/customdiscs/*/record_player.json`.
 # bumbox

@@ -14,7 +14,7 @@ help:
 	@printf '%s\n' \
 	  'Custom Discs — сборка в WSL:' \
 	  '  make setup       установить локальные JDK 21 и Gradle 8.8 в ~/.local/share/customdiscs-toolchain' \
-	  '  make assets      перегенерировать текстуру бумбокса из tools/generate_boombox_texture.py' \
+	  '  make assets      перегенерировать текстуры бумбокса и проигрывателя' \
 	  '  make build       собрать мод; готовый JAR появится в dist/' \
 	  '  make test        запустить модульные тесты DSP и модели данных' \
 	  '  make check       test + сборка + проверка содержимого JAR' \
@@ -29,6 +29,7 @@ setup:
 
 assets:
 	@python3 tools/generate_boombox_texture.py
+	@python3 tools/generate_record_player_texture.py
 
 build:
 	@bash scripts/bootstrap.sh --quiet

@@ -3,6 +3,9 @@ package com.customdiscs;
 
 import com.customdiscs.block.DiscRecorderBlock;
 import com.customdiscs.block.DiscRecorderMenu;
+import com.customdiscs.block.RecordPlayerBlock;
+import com.customdiscs.block.RecordPlayerBlockEntity;
+import com.customdiscs.block.RecordPlayerMenu;
 import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.item.RecordedDiscItem;
@@ -34,6 +37,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.storage.LevelResource;
 
 public class CustomDiscsMod implements ModInitializer {
@@ -122,6 +126,27 @@ public class CustomDiscsMod implements ModInitializer {
         new MenuType<>(BoomboxMenu::new, FeatureFlags.VANILLA_SET)
     );
 
+    public static final Block RECORD_PLAYER_BLOCK = Registry.register(
+        BuiltInRegistries.BLOCK, id("record_player"),
+        new RecordPlayerBlock(BlockBehaviour.Properties.of()
+            .strength(2.5F).sound(SoundType.WOOD).noOcclusion())
+    );
+
+    public static final Item RECORD_PLAYER_ITEM = Registry.register(
+        BuiltInRegistries.ITEM, id("record_player"),
+        new BlockItem(RECORD_PLAYER_BLOCK, new Item.Properties())
+    );
+
+    public static final BlockEntityType<RecordPlayerBlockEntity> RECORD_PLAYER_BLOCK_ENTITY = Registry.register(
+        BuiltInRegistries.BLOCK_ENTITY_TYPE, id("record_player"),
+        BlockEntityType.Builder.of(RecordPlayerBlockEntity::new, RECORD_PLAYER_BLOCK).build(null)
+    );
+
+    public static final MenuType<RecordPlayerMenu> RECORD_PLAYER_MENU = Registry.register(
+        BuiltInRegistries.MENU, id("record_player"),
+        new MenuType<>(RecordPlayerMenu::new, FeatureFlags.VANILLA_SET)
+    );
+
     public static ResourceLocation id(String path) {
         return ResourceLocation.fromNamespaceAndPath(MOD_ID, path);
     }
@@ -134,6 +159,7 @@ public class CustomDiscsMod implements ModInitializer {
             e.accept(DISC_RECORDER_ITEM);
             e.accept(BLANK_DISC);
             e.accept(BOOMBOX);
+            e.accept(RECORD_PLAYER_ITEM);
         });
 
         ServerLifecycleEvents.SERVER_STARTING.register(server ->

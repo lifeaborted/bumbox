@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    " P ",
+    "PJP",
+    "BRB"
+  ],
+  "key": {
+    "P": { "tag": "minecraft:planks" },
+    "J": { "item": "minecraft:jukebox" },
+    "B": { "item": "minecraft:iron_ingot" },
+    "R": { "item": "minecraft:redstone" }
+  },
+  "result": {
+    "id": "customdiscs:record_player",
+    "count": 1
+  }
+}
