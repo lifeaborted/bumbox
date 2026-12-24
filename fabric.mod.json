@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "customdiscs",
+  "version": "1.0.0",
+  "name": "Custom Discs",
+  "description": "Запись пластинок по ссылкам и из аккаунтов VK/Яндекс для ванильного проигрывателя.",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.customdiscs.CustomDiscsMod"
+    ],
+    "client": [
+      "com.customdiscs.CustomDiscsClient"
+    ]
+  },
+  "mixins": [
+    "customdiscs.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

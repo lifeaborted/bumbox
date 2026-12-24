@@ -1,0 +1,76 @@
+package com.customdiscs.item;
+
+import com.customdiscs.CustomDiscsMod;
+import com.customdiscs.data.DiscTrackData;
+import com.customdiscs.menu.BoomboxMenu;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.SimpleMenuProvider;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.InteractionResultHolder;
+import net.minecraft.world.level.Level;
+
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Отдельный предмет-бумбокс. ПКМ по воздуху или блоку открывает меню с
+ * пластинкой, независимой громкостью и 10-полосным эквалайзером.
+ */
+public final class BoomboxItem extends Item {
+    public BoomboxItem(Properties properties) {
+        super(properties.stacksTo(1));
+    }
+
+    @Override
+    public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+        ItemStack stack = player.getItemInHand(hand);
+        if (level.isClientSide) return InteractionResultHolder.success(stack);
+        if (!(player instanceof ServerPlayer)) return InteractionResultHolder.pass(stack);
+        if (!stack.is(CustomDiscsMod.BOOMBOX)) return InteractionResultHolder.pass(stack);
+        if (stack.get(CustomDiscsMod.BOOMBOX_ID) == null) {
+            stack.set(CustomDiscsMod.BOOMBOX_ID, UUID.randomUUID().toString());
+        }
+        ServerPlayer serverPlayer = (ServerPlayer) player;
+        serverPlayer.openMenu(new SimpleMenuProvider(
+            (syncId, inventory, p) -> new BoomboxMenu(syncId, inventory, stack),
+            Component.translatable("container.customdiscs.boombox")
+        ));
+        return InteractionResultHolder.consume(stack);
+    }
+
+    @Override
+    public InteractionResult useOn(UseOnContext ctx) {
+        Player player = ctx.getPlayer();
+        return player == null ? InteractionResult.PASS
+            : use(ctx.getLevel(), player, ctx.getHand()).getResult();
+    }
+
+    @Override
+    public boolean isFoil(ItemStack stack) {
+        return stack.has(CustomDiscsMod.BOOMBOX_TRACK);
+    }
+
+    @Override
+    public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> lines,
+                                TooltipFlag flag) {
+        DiscTrackData data = stack.get(CustomDiscsMod.BOOMBOX_TRACK);
+        if (data != null) {
+            lines.add(Component.literal(data.displayName()).withStyle(ChatFormatting.GRAY));
+            int minutes = data.durationSec() / 60;
+            int seconds = data.durationSec() % 60;
+            lines.add(Component.literal(String.format("%s • %d:%02d",
+                data.source().toUpperCase(java.util.Locale.ROOT), minutes, seconds))
+                .withStyle(ChatFormatting.DARK_GRAY));
+        }
+        lines.add(Component.translatable("tooltip.customdiscs.boombox")
+            .withStyle(ChatFormatting.AQUA));
+    }
+}

@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "redstone",
+  "pattern": [
+    "PIP",
+    "RNR",
+    "PDP"
+  ],
+  "key": {
+    "P": { "tag": "minecraft:planks" },
+    "I": { "item": "minecraft:iron_ingot" },
+    "R": { "item": "minecraft:redstone" },
+    "N": { "item": "minecraft:note_block" },
+    "D": { "item": "minecraft:diamond" }
+  },
+  "result": {
+    "id": "customdiscs:disc_recorder",
+    "count": 1
+  }
+}

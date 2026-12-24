@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    " C ",
+    "CNC",
+    " C "
+  ],
+  "key": {
+    "C": { "item": "minecraft:coal" },
+    "N": { "item": "minecraft:iron_nugget" }
+  },
+  "result": {
+    "id": "customdiscs:blank_disc",
+    "count": 2
+  }
+}

@@ -1,0 +1,91 @@
+plugins {
+    id 'fabric-loom' version '1.7-SNAPSHOT'
+    id 'maven-publish'
+}
+
+version = '1.6.0'
+group = 'com.customdiscs'
+
+base {
+    archivesName = 'customdiscs'
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(21)
+}
+
+repositories {
+    mavenCentral()
+    maven { url 'https://jitpack.io' }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:1.21.1"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:0.16.10"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:0.116.7+1.21.1"
+
+    // Чистые Java-декодеры (упаковываются внутрь итогового .jar через Jar-in-Jar)
+    implementation 'javazoom:jlayer:1.0.1'
+    include 'javazoom:jlayer:1.0.1'
+
+    implementation 'com.tianscar.javasound:jaad:0.9.4'
+    include 'com.tianscar.javasound:jaad:0.9.4'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+    }
+}
+
+// Проверка содержимого итогового remap-JAR: Makefile вызывает её через `check`.
+tasks.register('verifyJar') {
+    dependsOn tasks.named('remapJar')
+    doLast {
+        def jarFile = tasks.named('remapJar').get().archiveFile.get().asFile
+        def required = [
+            'fabric.mod.json',
+            'customdiscs.mixins.json',
+            'com/customdiscs/CustomDiscsMod.class',
+            'com/customdiscs/CustomDiscsClient.class',
+            'com/customdiscs/item/BoomboxItem.class',
+            'com/customdiscs/menu/BoomboxMenu.class',
+            'com/customdiscs/ui/BoomboxScreen.class',
+            'com/customdiscs/audio/ClientBoomboxController.class',
+            'com/customdiscs/audio/BoomboxAudioStream.class',
+            'com/customdiscs/audio/TenBandEqualizer.class',
+            'assets/customdiscs/models/item/boombox.json',
+            'assets/customdiscs/textures/item/boombox.png',
+            'assets/customdiscs/lang/ru_ru.json',
+            'assets/customdiscs/lang/en_us.json',
+            'data/customdiscs/recipe/boombox.json'
+        ]
+        def zip = new java.util.zip.ZipFile(jarFile)
+        try {
+            required.each { path ->
+                if (zip.getEntry(path) == null) {
+                    throw new GradleException("В итоговом JAR нет обязательного файла: ${path}")
+                }
+            }
+            def metadata = zip.getInputStream(zip.getEntry('fabric.mod.json')).getText('UTF-8')
+            if (!metadata.contains('"version": "1.6.0"')) {
+                throw new GradleException('Версия fabric.mod.json в итоговом JAR не 1.6.0')
+            }
+            def lang = zip.getInputStream(zip.getEntry('assets/customdiscs/lang/ru_ru.json')).getText('UTF-8')
+            if (!lang.contains('item.customdiscs.boombox')) {
+                throw new GradleException('В JAR отсутствует локализация бумбокса')
+            }
+        } finally {
+            zip.close()
+        }
+        println "verifyJar: OK -> ${jarFile.name} (${required.size()} обязательных файлов)"
+    }
+}
+
+check.dependsOn tasks.named('verifyJar')

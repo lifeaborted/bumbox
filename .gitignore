@@ -1,0 +1,14 @@
+.gradle/
+build/
+run/
+dist/
+.references/
+.toolchain/
+*.iml
+.idea/
+*.png
+extension/
+*.bat
+*.sh
+*.ps1
+*.zip
