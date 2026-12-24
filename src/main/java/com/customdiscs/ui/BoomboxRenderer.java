@@ -273,8 +273,8 @@ public final class BoomboxRenderer {
 
     private static void drawCylinderSideZ(VertexConsumer out, PoseStack.Pose pose, int light, int overlay,
                                           float cx, float cy, float radius, float z0, float z1, int color) {
-        float shaded = shade(color, 0.92f);
-        float rim = shade(color, 1.12f);
+        int shaded = shade(color, 0.92f);
+        int rim = shade(color, 1.12f);
         for (int i = 0; i < SEGMENTS; i++) {
             float a0 = i * TAU / SEGMENTS;
             float a1 = (i + 1) * TAU / SEGMENTS;
