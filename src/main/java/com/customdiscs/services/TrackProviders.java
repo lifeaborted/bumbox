@@ -12,7 +12,6 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.*;
 import java.util.regex.*;
@@ -24,6 +23,7 @@ public final class TrackProviders {
         .build();
     private static final String YANDEX_SALT = "XGRlBW9FXlekgbPrRHuAle";
     private static final int MAX_HLS_BYTES = 25 * 1024 * 1024;
+    private static final Pattern VK_AUDIO_RE = Pattern.compile("audio(-?\\d+_\\d+(?:_[A-Za-z0-9]+)?)");
 
     public record ResolvedTrack(String source, String artist, String title, int durationSec,
                                 int labelColor, InputStream audioStream, String artwork) {}
@@ -39,9 +39,9 @@ public final class TrackProviders {
 
     public static ResolvedTrack resolve(String url, TokenStore tokens) throws Exception {
         if (url.contains("soundcloud.com")) return resolveSoundCloud(url);
-        if (url.contains("youtu.be") || url.contains("youtube.com")) return resolveYouTube(url);
+        if (url.contains("youtu.be") || url.contains("youtube.com")) return resolveYouTube(url, tokens.youtubeCookies());
         if (url.contains("music.yandex.")) return resolveYandex(url, tokens.yandexToken());
-        if (url.contains("vk.com") || url.contains("vk.ru")) return resolveVk(url, tokens.vkToken(), tokens.vkSecret());
+        if (url.contains("vk.com") || url.contains("vk.ru")) return resolveVk(url, tokens);
         throw new IllegalArgumentException("Неподдерживаемый сервис: " + url);
     }
 
@@ -67,8 +67,11 @@ public final class TrackProviders {
         if (transcodingUrl == null) throw new IOException("У трека SoundCloud нет доступного потока");
         String streamJson = getString(transcodingUrl + "?client_id=" + clientId, Map.of());
         String directUrl = JsonParser.parseString(streamJson).getAsJsonObject().get("url").getAsString();
-        InputStream audio = isHlsUrl(directUrl) ? downloadHls(directUrl) : openStream(directUrl);
-        return new ResolvedTrack("soundcloud", artist, title, durationSec, 0xFF5500, audio, image(track, "artwork_url").replace("-large.", "-t300x300."));
+        InputStream audio = isHlsUrl(directUrl) ? downloadHls(directUrl, Map.of()) : openStream(directUrl, Map.of());
+        return new ResolvedTrack(
+            "soundcloud", artist, title, durationSec, 0xFF5500, audio,
+            image(track, "artwork_url").replace("-large.", "-t500x500.")
+        );
     }
 
     private static String scrapeSoundCloudClientId() throws Exception {
@@ -83,129 +86,130 @@ public final class TrackProviders {
         return idM.group(1);
     }
 
-    // 2. YouTube: InnerTube с фоллбэком клиентов VISIONOS -> ANDROID_VR -> IOS
-    private static ResolvedTrack resolveYouTube(String url) throws Exception {
-        Matcher m = Pattern.compile("(?:[?&]v=|youtu\\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})").matcher(url);
-        if (!m.find()) throw new IllegalArgumentException("Не удалось извлечь videoId из ссылки YouTube");
-        String videoId = m.group(1);
+    // 2. YouTube: полный порт YouTubeExtractor (VisionOS -> AndroidVR -> Web + AST signatureCipher + HLS)
+    private static ResolvedTrack resolveYouTube(String url, String cookies) throws Exception {
+        YouTubeExtractor.ExtractionResult ext = YouTubeExtractor.extract(HTTP, url, cookies);
+        List<YouTubeExtractor.StreamCandidate> candidates = new ArrayList<>(ext.candidates());
+        Exception lastErr = null;
 
-        String[] clientPayloads = {
-            """
-            {"videoId":"%s","context":{"client":{"clientName":"VISIONOS","clientVersion":"0.1"}}}
-            """.formatted(videoId),
-            """
-            {"videoId":"%s","context":{"client":{"clientName":"ANDROID_VR","clientVersion":"1.60.19","deviceMake":"Oculus","deviceModel":"Quest 3","androidSdkVersion":32,"osName":"Android","osVersion":"12L"}}}
-            """.formatted(videoId),
-            """
-            {"videoId":"%s","context":{"client":{"clientName":"IOS","clientVersion":"20.10.4","deviceMake":"Apple","deviceModel":"iPhone16,2","osName":"iPhone","osVersion":"18.3.2.22D82"}}}
-            """.formatted(videoId)
-        };
-
-        String lastError = "Поток YouTube недоступен";
-        for (String body : clientPayloads) {
-            HttpRequest req = HttpRequest.newBuilder(URI.create("https://www.youtube.com/youtubei/v1/player"))
-                .timeout(Duration.ofSeconds(15))
-                .header("Content-Type", "application/json")
-                .header("User-Agent", "Mozilla/5.0")
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
-            HttpResponse<String> response = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                lastError = "YouTube вернул HTTP " + response.statusCode();
-                continue;
-            }
-            JsonObject resp = JsonParser.parseString(response.body()).getAsJsonObject();
-            JsonObject playability = resp.has("playabilityStatus") && resp.get("playabilityStatus").isJsonObject()
-                ? resp.getAsJsonObject("playabilityStatus") : null;
-            JsonObject details = resp.has("videoDetails") && resp.get("videoDetails").isJsonObject()
-                ? resp.getAsJsonObject("videoDetails") : null;
-            JsonObject streaming = resp.has("streamingData") && resp.get("streamingData").isJsonObject()
-                ? resp.getAsJsonObject("streamingData") : null;
-
-            if (details == null || streaming == null) {
-                if (playability != null && playability.has("reason")) {
-                    lastError = "YouTube: " + playability.get("reason").getAsString();
-                } else if (playability != null && playability.has("status")) {
-                    lastError = "YouTube статус: " + playability.get("status").getAsString();
-                }
-                continue;
-            }
-
-            String title = details.has("title") ? details.get("title").getAsString() : videoId;
-            String artist = details.has("author") ? details.get("author").getAsString() : "YouTube";
-            int durationSec = details.has("lengthSeconds")
-                ? Integer.parseInt(details.get("lengthSeconds").getAsString()) : 0;
-
-            String audioUrl = pickYouTubeAudioUrl(streaming);
-            if (audioUrl == null) {
-                lastError = "YouTube не отдал аудиопоток (возможно, требуется вход/ограничение)";
-                continue;
-            }
-            InputStream audio = isHlsUrl(audioUrl) ? downloadHls(audioUrl) : openStream(audioUrl);
-            return new ResolvedTrack("youtube", artist, title, durationSec, 0xFF3333, audio, "https://i.ytimg.com/vi/" + videoId + "/mqdefault.jpg");
+        InputStream stream = tryOpenCandidates(candidates, e -> {});
+        if (stream == null) {
+            List<YouTubeExtractor.StreamCandidate> fallbacks =
+                YouTubeExtractor.extractFallbackCandidates(HTTP, ext.videoId(), cookies);
+            final Exception[] holder = {null};
+            stream = tryOpenCandidates(fallbacks, e -> holder[0] = e);
+            lastErr = holder[0];
         }
-        throw new IOException(lastError);
+        if (stream == null) {
+            if (lastErr != null) throw lastErr;
+            throw new IOException("YouTube не позволил загрузить аудиопоток (проверьте ссылку/cookies)");
+        }
+        return new ResolvedTrack("youtube", ext.artist(), ext.title(), ext.durationSec(), 0xFF3333, stream, ext.artworkUrl());
     }
 
-    private static String pickYouTubeAudioUrl(JsonObject streaming) {
-        String fallbackM4a = null;
-        if (streaming.has("adaptiveFormats") && streaming.get("adaptiveFormats").isJsonArray()) {
-            for (JsonElement el : streaming.getAsJsonArray("adaptiveFormats")) {
-                if (!el.isJsonObject()) continue;
-                JsonObject f = el.getAsJsonObject();
-                if (!f.has("url")) continue;
-                int itag = f.has("itag") ? f.get("itag").getAsInt() : -1;
-                if (itag == 140) return f.get("url").getAsString();
-                String mime = f.has("mimeType") ? f.get("mimeType").getAsString() : "";
-                if (fallbackM4a == null && (itag == 141 || itag == 139 || mime.startsWith("audio/mp4"))) {
-                    fallbackM4a = f.get("url").getAsString();
-                }
+    private static InputStream tryOpenCandidates(
+        List<YouTubeExtractor.StreamCandidate> candidates,
+        java.util.function.Consumer<Exception> onError
+    ) {
+        for (YouTubeExtractor.StreamCandidate c : candidates) {
+            try {
+                return c.hls() ? downloadHls(c.url(), c.headers()) : openStream(c.url(), c.headers());
+            } catch (Exception e) {
+                onError.accept(e);
             }
-        }
-        if (fallbackM4a != null) return fallbackM4a;
-        if (streaming.has("hlsManifestUrl")) {
-            return streaming.get("hlsManifestUrl").getAsString();
         }
         return null;
     }
 
-    // 3. Яндекс Музыка: OAuth -> /download-info -> XML -> MD5 с солью
+    // 3. Яндекс Музыка: OAuth -> /download-info (codec == mp3) -> XML -> MD5 с солью (как YandexClient.cpp)
     private static ResolvedTrack resolveYandex(String url, String token) throws Exception {
         if (token.isBlank()) throw new IllegalStateException("Нужна авторизация в Яндекс Музыке (кнопка «Аккаунты»)");
         Matcher m = Pattern.compile("track/(\\d+)").matcher(url);
         if (!m.find()) throw new IllegalArgumentException("Некорректная ссылка Яндекс Музыки");
         String trackId = m.group(1);
-        Map<String, String> auth = Map.of("Authorization", "OAuth " + token);
+        Map<String, String> auth = Map.of(
+            "Authorization", "OAuth " + token,
+            "User-Agent", YandexAuthHelper.USER_AGENT
+        );
 
         JsonObject meta = JsonParser.parseString(getString("https://api.music.yandex.net/tracks/" + trackId, auth))
             .getAsJsonObject().getAsJsonArray("result").get(0).getAsJsonObject();
         String title = meta.get("title").getAsString();
-        String artist = meta.getAsJsonArray("artists").get(0).getAsJsonObject().get("name").getAsString();
+        StringBuilder artistSb = new StringBuilder();
+        if (meta.has("artists") && meta.get("artists").isJsonArray()) {
+            JsonArray arr = meta.getAsJsonArray("artists");
+            for (int i = 0; i < arr.size(); i++) {
+                if (i > 0) artistSb.append(", ");
+                artistSb.append(arr.get(i).getAsJsonObject().get("name").getAsString());
+            }
+        }
+        String artist = artistSb.length() > 0 ? artistSb.toString() : "Yandex";
         int durationSec = meta.get("durationMs").getAsInt() / 1000;
 
         JsonArray infos = JsonParser.parseString(
             getString("https://api.music.yandex.net/tracks/" + trackId + "/download-info", auth)
         ).getAsJsonObject().getAsJsonArray("result");
-        String infoUrl = infos.get(0).getAsJsonObject().get("downloadInfoUrl").getAsString();
+
+        String infoUrl = "";
+        for (JsonElement el : infos) {
+            JsonObject obj = el.getAsJsonObject();
+            if (obj.has("codec") && "mp3".equals(obj.get("codec").getAsString())) {
+                infoUrl = obj.get("downloadInfoUrl").getAsString();
+                break;
+            }
+        }
+        if (infoUrl.isEmpty()) {
+            throw new IOException("Яндекс не вернул MP3-поток для этого трека");
+        }
 
         String xml = getString(infoUrl, auth);
         String host = extractXml(xml, "host"), path = extractXml(xml, "path"),
                ts = extractXml(xml, "ts"), s = extractXml(xml, "s");
-        String sign = md5(YANDEX_SALT + path.substring(1) + s);
+        if (host.isEmpty() || path.isEmpty() || ts.isEmpty() || s.isEmpty()) {
+            throw new IOException("Некорректный XML-ответ загрузки Яндекса");
+        }
+        String sign = VkDeviceProfile.md5(YANDEX_SALT + path.substring(1) + s);
         String mp3Url = "https://" + host + "/get-mp3/" + sign + "/" + ts + path;
-        return new ResolvedTrack("yandex", artist, title, durationSec, 0xFFCC00, openStream(mp3Url), "https://" + image(meta, "coverUri").replace("%%", "200x200"));
+        String coverUri = image(meta, "coverUri");
+        String artwork = coverUri.isEmpty() ? "" : "https://" + coverUri.replace("%%", "600x600");
+        return new ResolvedTrack("yandex", artist, title, durationSec, 0xFFCC00, openStream(mp3Url, auth), artwork);
     }
 
-    // 4. VK: audio.getById с MD5 sig + универсальный HLS (AES-128-CBC)
-    private static ResolvedTrack resolveVk(String url, String token, String secret) throws Exception {
-        if (token.isBlank()) throw new IllegalStateException("Нужна авторизация в VK (кнопка «Аккаунты»)");
-        Matcher m = Pattern.compile("audio(-?\\d+_\\d+)").matcher(url);
+    // 4. VK: POST + MD5 sig + v=5.87 + автопродление токена + execute fallback (как VkClient.cpp)
+    private static ResolvedTrack resolveVk(String url, TokenStore tokens) throws Exception {
+        if (!tokens.hasVk()) throw new IllegalStateException("Нужна авторизация в VK (кнопка «Аккаунты»)");
+        Matcher m = VK_AUDIO_RE.matcher(url);
         if (!m.find()) throw new IllegalArgumentException("Ссылка VK должна содержать audio<ownerId>_<audioId>");
         String audioId = m.group(1);
 
-        String path = "/method/audio.getById?audios=" + audioId + "&v=5.131&access_token=" + token;
-        String sig = secret.isBlank() ? "" : "&sig=" + md5(path + secret);
-        String jsonStr = getString("https://api.vk.ru" + path + sig, Map.of("User-Agent", "VKAndroidApp/7.26-13564"));
-        JsonObject root = JsonParser.parseString(jsonStr).getAsJsonObject();
+        TokenStore active = tokens;
+        // Превентивное продление, если токен истёк и есть common_token (secret)
+        if (active.isVkExpired() && active.canRefreshVk()) {
+            active = tryRefreshAndSaveVk(active);
+        }
+
+        JsonObject root = vkSignedPost("audio.getById", List.of(
+            Map.entry("audios", audioId),
+            Map.entry("access_token", active.vkToken()),
+            Map.entry("v", VkDeviceProfile.API_VERSION_AUDIO),
+            Map.entry("lang", "ru"),
+            Map.entry("https", "1")
+        ), active.vkSecret());
+
+        if (root.has("error")) {
+            int code = root.getAsJsonObject("error").get("error_code").getAsInt();
+            if ((code == 5 || code == 15 || code == 27) && active.canRefreshVk()) {
+                active = tryRefreshAndSaveVk(active);
+                root = vkSignedPost("audio.getById", List.of(
+                    Map.entry("audios", audioId),
+                    Map.entry("access_token", active.vkToken()),
+                    Map.entry("v", VkDeviceProfile.API_VERSION_AUDIO),
+                    Map.entry("lang", "ru"),
+                    Map.entry("https", "1")
+                ), active.vkSecret());
+            }
+        }
+
         if (root.has("error")) {
             JsonObject err = root.getAsJsonObject("error");
             throw new IOException("VK API ошибка " + err.get("error_code").getAsInt()
@@ -219,25 +223,83 @@ public final class TrackProviders {
         String title = item.get("title").getAsString();
         int durationSec = item.get("duration").getAsInt();
         String streamUrl = item.has("url") ? item.get("url").getAsString() : "";
+
+        // Fallback через execute при пустом URL / audio_api_unavailable.mp3 (VkClient.cpp:160-184)
         if (streamUrl.isBlank() || streamUrl.contains("audio_api_unavailable")) {
-            throw new IOException("VK не отдал поток (проверь токен/доступность трека)");
+            JsonObject execRoot = vkSignedPost("execute", List.of(
+                Map.entry("code", "return API.audio.getById({\"audios\":\"" + audioId + "\"})[0].url;"),
+                Map.entry("access_token", active.vkToken()),
+                Map.entry("v", VkDeviceProfile.API_VERSION_AUDIO),
+                Map.entry("lang", "ru"),
+                Map.entry("https", "1")
+            ), active.vkSecret());
+            if (execRoot.has("response") && execRoot.get("response").isJsonPrimitive()) {
+                streamUrl = execRoot.get("response").getAsString();
+            }
         }
-        InputStream stream = isHlsUrl(streamUrl) ? downloadHls(streamUrl) : openStream(streamUrl);
-        return new ResolvedTrack("vk", artist, title, durationSec, 0x2787F5, stream, image(item, "album", "thumb", "photo_300"));
+
+        if (streamUrl.isBlank() || streamUrl.contains("audio_api_unavailable")) {
+            throw new IOException("VK не отдал поток (проверьте токен/доступность трека)");
+        }
+
+        Map<String, String> dlHeaders = Map.of("User-Agent", VkDeviceProfile.UA_AUDIO);
+        InputStream stream = isHlsUrl(streamUrl) ? downloadHls(streamUrl, dlHeaders) : openStream(streamUrl, dlHeaders);
+        String artwork = pickVkArtwork(item);
+        return new ResolvedTrack("vk", artist, title, durationSec, 0x2787F5, stream, artwork);
+    }
+
+    private static TokenStore tryRefreshAndSaveVk(TokenStore current) {
+        VkAuthClient.RefreshResult rr = VkAuthClient.refreshToken(current.vkSecret());
+        if (rr.ok()) {
+            TokenStore updated = current.withRefreshedVkToken(rr.accessToken(), rr.expiresAt());
+            try { updated.save(); } catch (IOException ignored) {}
+            return updated;
+        }
+        return current;
+    }
+
+    private static JsonObject vkSignedPost(
+        String method, List<Map.Entry<String, String>> orderedParams, String secret
+    ) throws Exception {
+        String sig = VkDeviceProfile.calculateSig(method, orderedParams, secret);
+        Map<String, String> form = new LinkedHashMap<>();
+        for (var e : orderedParams) form.put(e.getKey(), e.getValue());
+        if (!sig.isEmpty()) form.put("sig", sig);
+
+        HttpRequest req = HttpRequest.newBuilder(URI.create(VkDeviceProfile.API_BASE + "/method/" + method))
+            .timeout(Duration.ofSeconds(15))
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("User-Agent", VkDeviceProfile.UA_AUDIO)
+            .header("x-vk-android-client", "new")
+            .header("x-screen", "nowhere")
+            .POST(HttpRequest.BodyPublishers.ofString(VkAuthClient.encodeForm(form)))
+            .build();
+        HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            throw new IOException("VK HTTP " + resp.statusCode());
+        }
+        return JsonParser.parseString(resp.body()).getAsJsonObject();
+    }
+
+    private static String pickVkArtwork(JsonObject item) {
+        for (String key : new String[]{"photo_1200", "photo_600", "photo_300", "photo_135", "photo_68"}) {
+            String v = image(item, "album", "thumb", key);
+            if (!v.isEmpty()) return v;
+        }
+        return "";
     }
 
     /** Универсальный загрузчик HLS: мастер-плейлисты, #EXT-X-MAP (fMP4), #EXT-X-MEDIA-SEQUENCE, AES-128-CBC + IV */
-    private static InputStream downloadHls(String m3u8Url) throws Exception {
-        String playlist = getString(m3u8Url, Map.of());
+    private static InputStream downloadHls(String m3u8Url, Map<String, String> headers) throws Exception {
+        String playlist = getString(m3u8Url, headers);
         URI baseUri = URI.create(m3u8Url);
 
-        // Если это мастер-плейлист — выбираем аудио-вариант
         if (playlist.contains("#EXT-X-STREAM-INF") || playlist.contains("#EXT-X-MEDIA:TYPE=AUDIO")) {
             String subUrl = pickAudioVariantUrl(playlist, baseUri);
             if (subUrl == null) throw new IOException("Не найден аудио-вариант в мастер-плейлисте HLS");
             m3u8Url = subUrl;
             baseUri = URI.create(m3u8Url);
-            playlist = getString(m3u8Url, Map.of());
+            playlist = getString(m3u8Url, headers);
         }
 
         String[] lines = playlist.split("\\r?\\n");
@@ -256,14 +318,14 @@ public final class TrackProviders {
             } else if (line.startsWith("#EXT-X-MAP:")) {
                 Matcher um = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
                 if (um.find()) {
-                    byte[] initSeg = downloadBytesLimited(baseUri.resolve(um.group(1)).toString(), merged.size());
+                    byte[] initSeg = downloadBytesLimited(baseUri.resolve(um.group(1)).toString(), headers, merged.size());
                     merged.write(initSeg);
                 }
             } else if (line.startsWith("#EXT-X-KEY:")) {
                 if (line.contains("METHOD=AES-128")) {
                     Matcher km = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
                     if (km.find()) {
-                        aesKey = downloadBytesLimited(baseUri.resolve(km.group(1)).toString(), 0);
+                        aesKey = downloadBytesLimited(baseUri.resolve(km.group(1)).toString(), headers, 0);
                     }
                     Matcher ivm = Pattern.compile("IV=0x([0-9a-fA-F]{1,32})").matcher(line);
                     explicitIv = ivm.find() ? parseHexIv(ivm.group(1)) : null;
@@ -273,7 +335,7 @@ public final class TrackProviders {
                 }
             } else if (!line.startsWith("#")) {
                 String segUrl = baseUri.resolve(line).toString();
-                byte[] seg = downloadBytesLimited(segUrl, merged.size());
+                byte[] seg = downloadBytesLimited(segUrl, headers, merged.size());
                 if (aesKey != null) {
                     byte[] iv = (explicitIv != null) ? explicitIv : seqToIv(seq);
                     Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
@@ -291,15 +353,9 @@ public final class TrackProviders {
     }
 
     private static String pickAudioVariantUrl(String master, URI baseUri) {
+        String ytAudio = YouTubeExtractor.extractAudioUrlFromMasterManifest(master);
+        if (!ytAudio.isEmpty()) return baseUri.resolve(ytAudio).toString();
         String[] lines = master.split("\\r?\\n");
-        // 1. Приоритет: отдельная аудиодорожка #EXT-X-MEDIA:TYPE=AUDIO
-        for (String line : lines) {
-            if (line.startsWith("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO")) {
-                Matcher m = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
-                if (m.find()) return baseUri.resolve(m.group(1)).toString();
-            }
-        }
-        // 2. Иначе первый не-комментарий после #EXT-X-STREAM-INF
         boolean expectUrl = false;
         for (String rawLine : lines) {
             String line = rawLine.trim();
@@ -344,11 +400,10 @@ public final class TrackProviders {
         return resp.body();
     }
 
-    private static InputStream openStream(String url) throws Exception {
-        HttpResponse<InputStream> resp = HTTP.send(
-            HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30)).GET().build(),
-            HttpResponse.BodyHandlers.ofInputStream()
-        );
+    private static InputStream openStream(String url, Map<String, String> headers) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30));
+        headers.forEach(b::header);
+        HttpResponse<InputStream> resp = HTTP.send(b.GET().build(), HttpResponse.BodyHandlers.ofInputStream());
         if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
             resp.body().close();
             throw new IOException("HTTP " + resp.statusCode() + " при загрузке аудио");
@@ -356,8 +411,8 @@ public final class TrackProviders {
         return resp.body();
     }
 
-    private static byte[] downloadBytesLimited(String url, int alreadyLoaded) throws Exception {
-        try (InputStream in = openStream(url)) {
+    private static byte[] downloadBytesLimited(String url, Map<String, String> headers, int alreadyLoaded) throws Exception {
+        try (InputStream in = openStream(url, headers)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[16 * 1024];
             int n;
@@ -374,12 +429,5 @@ public final class TrackProviders {
     private static String extractXml(String xml, String tag) {
         Matcher m = Pattern.compile("<" + tag + ">([^<]+)</" + tag + ">").matcher(xml);
         return m.find() ? m.group(1) : "";
-    }
-
-    private static String md5(String input) throws Exception {
-        byte[] digest = MessageDigest.getInstance("MD5").digest(input.getBytes(StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder(32);
-        for (byte b : digest) sb.append(String.format("%02x", b));
-        return sb.toString();
     }
 }

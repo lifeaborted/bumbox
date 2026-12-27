@@ -1,6 +1,7 @@
 // src/main/java/com/customdiscs/data/TokenStore.java
 package com.customdiscs.data;
 
+import com.customdiscs.services.VkDeviceProfile;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import net.fabricmc.loader.api.FabricLoader;
@@ -9,19 +10,26 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 
 public record TokenStore(
     String vkToken,
     String vkSecret,
     String vkUserId,
-    String yandexToken
+    String vkDeviceId,
+    String vkTrustedHash,
+    String vkTokenSource,
+    long vkExpiresAt,
+    String yandexToken,
+    String yandexUserId,
+    String youtubeCookies
 ) {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path FILE = FabricLoader.getInstance()
         .getConfigDir().resolve("customdiscs_secrets.json");
 
     public static TokenStore empty() {
-        return new TokenStore("", "", "", "");
+        return new TokenStore("", "", "", "", "", "", 0L, "", "", "");
     }
 
     public static TokenStore load() {
@@ -34,7 +42,13 @@ public record TokenStore(
                 nonNull(parsed.vkToken),
                 nonNull(parsed.vkSecret),
                 nonNull(parsed.vkUserId),
-                nonNull(parsed.yandexToken)
+                nonNull(parsed.vkDeviceId),
+                nonNull(parsed.vkTrustedHash),
+                nonNull(parsed.vkTokenSource),
+                Math.max(0L, parsed.vkExpiresAt),
+                nonNull(parsed.yandexToken),
+                nonNull(parsed.yandexUserId),
+                nonNull(parsed.youtubeCookies)
             );
         } catch (Exception e) {
             return empty();
@@ -50,16 +64,85 @@ public record TokenStore(
         } catch (UnsupportedOperationException ignored) {}
     }
 
+    public String ensureVkDeviceId() {
+        if (!vkDeviceId.isBlank()) return vkDeviceId;
+        return VkDeviceProfile.generateDeviceId();
+    }
+
     public TokenStore withVk(String token, String secret, String userId) {
-        return new TokenStore(token, secret, userId, yandexToken);
+        return withVk(token, secret, userId, vkDeviceId, vkTrustedHash, vkTokenSource, 0L);
+    }
+
+    public TokenStore withVk(
+        String token,
+        String secret,
+        String userId,
+        String deviceId,
+        String trustedHash,
+        String tokenSource,
+        long expiresAt
+    ) {
+        return new TokenStore(
+            nonNull(token),
+            nonNull(secret),
+            nonNull(userId),
+            nonNull(deviceId),
+            nonNull(trustedHash),
+            nonNull(tokenSource),
+            Math.max(0L, expiresAt),
+            yandexToken,
+            yandexUserId,
+            youtubeCookies
+        );
+    }
+
+    public TokenStore withRefreshedVkToken(String newToken, long newExpiresAt) {
+        return new TokenStore(
+            nonNull(newToken),
+            vkSecret,
+            vkUserId,
+            vkDeviceId,
+            vkTrustedHash,
+            vkTokenSource,
+            Math.max(0L, newExpiresAt),
+            yandexToken,
+            yandexUserId,
+            youtubeCookies
+        );
+    }
+
+    public TokenStore withVkDeviceId(String deviceId) {
+        return new TokenStore(
+            vkToken, vkSecret, vkUserId, nonNull(deviceId), vkTrustedHash,
+            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, youtubeCookies
+        );
     }
 
     public TokenStore withYandex(String token) {
-        return new TokenStore(vkToken, vkSecret, vkUserId, token);
+        return withYandex(token, "");
+    }
+
+    public TokenStore withYandex(String token, String userId) {
+        return new TokenStore(
+            vkToken, vkSecret, vkUserId, vkDeviceId, vkTrustedHash,
+            vkTokenSource, vkExpiresAt, nonNull(token), nonNull(userId), youtubeCookies
+        );
+    }
+
+    public TokenStore withYoutubeCookies(String cookies) {
+        return new TokenStore(
+            vkToken, vkSecret, vkUserId, vkDeviceId, vkTrustedHash,
+            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, nonNull(cookies)
+        );
     }
 
     public boolean hasVk() { return !vkToken.isBlank(); }
+    public boolean canRefreshVk() { return !vkSecret.isBlank(); }
+    public boolean isVkExpired() {
+        return vkExpiresAt > 0L && Instant.now().getEpochSecond() >= vkExpiresAt - 60L;
+    }
     public boolean hasYandex() { return !yandexToken.isBlank(); }
+    public boolean hasYoutubeCookies() { return !youtubeCookies.isBlank(); }
 
     private static String nonNull(String s) { return s == null ? "" : s; }
 }

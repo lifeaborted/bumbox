@@ -1,0 +1,86 @@
+package com.customdiscs.services;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class AuthParsersTest {
+    @Test
+    void parsesVkHostRedirectUrlAndRawToken() {
+        String url = "https://oauth.vk.com/blank.html#access_token=vk1.a.test_token_1234567890&expires_in=86400&user_id=777";
+        VkAuthClient.ParsedVkHost parsed = VkAuthClient.parseVkHostInput(url);
+        assertNotNull(parsed);
+        assertEquals("vk1.a.test_token_1234567890", parsed.accessToken());
+        assertEquals("777", parsed.userId());
+        assertTrue(parsed.expiresAt() > 0L);
+
+        VkAuthClient.ParsedVkHost raw = VkAuthClient.parseVkHostInput("vk1.a.raw_token_abcdefghijklmnopqrstuvwxyz");
+        assertNotNull(raw);
+        assertEquals("vk1.a.raw_token_abcdefghijklmnopqrstuvwxyz", raw.accessToken());
+        assertEquals(0L, raw.expiresAt());
+
+        assertNull(VkAuthClient.parseVkHostInput("not a token"));
+    }
+
+    @Test
+    void generatesCompliantVkDeviceIdAndMd5Sig() {
+        String deviceId = VkDeviceProfile.generateDeviceId();
+        assertTrue(deviceId.matches("^[0-9a-f]{16}:[0-9a-f]{32}$"), "Unexpected device_id: " + deviceId);
+
+        String sig = VkDeviceProfile.calculateSig("audio.getById", List.of(
+            Map.entry("audios", "123_456"),
+            Map.entry("v", "5.87")
+        ), "secret");
+        assertEquals(VkDeviceProfile.md5("/method/audio.getById?audios=123_456&v=5.87secret"), sig);
+        assertEquals("", VkDeviceProfile.calculateSig("audio.getById", List.of(), ""));
+    }
+
+    @Test
+    void parsesYandexRedirectUrlAndRawToken() {
+        assertEquals(
+            "y0_AgAAAAABcdefghij",
+            YandexAuthHelper.parseTokenInput("https://music.yandex.ru/#access_token=y0_AgAAAAABcdefghij&token_type=bearer&expires_in=31535645")
+        );
+        assertEquals("y0_AgAAAAABrawtoken123", YandexAuthHelper.parseTokenInput("y0_AgAAAAABrawtoken123"));
+        assertEquals("", YandexAuthHelper.parseTokenInput("https://music.yandex.ru/?error=access_denied"));
+    }
+
+    @Test
+    void extractsYouTubeVideoIdAndHlsAudioVariant() {
+        assertEquals("dQw4w9WgXcQ", YouTubeExtractor.extractVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RD123"));
+        assertEquals("dQw4w9WgXcQ", YouTubeExtractor.extractVideoId("https://youtu.be/dQw4w9WgXcQ?t=10"));
+        assertEquals("dQw4w9WgXcQ", YouTubeExtractor.extractVideoId("https://youtube.com/shorts/dQw4w9WgXcQ"));
+
+        String master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="233",NAME="Default",URI="https://example.com/itag/233/index.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",NAME="Default",URI="https://example.com/itag/234/index.m3u8"
+            """;
+        assertEquals("https://example.com/itag/234/index.m3u8", YouTubeExtractor.extractAudioUrlFromMasterManifest(master));
+    }
+
+    @Test
+    void decryptsYouTubeSignatureCipherViaAst() {
+        String fakeBaseJs = """
+            var ab={
+              rv:function(a){a.reverse()},
+              sl:function(a,b){a.splice(0,b)},
+              sw:function(a,b){var c=a[0];a[0]=a[b%a.length];a[b%a.length]=c}
+            };
+            var dec=function(a){a=a.split("");ab.sw(a,2);ab.rv(a);ab.sl(a,1);return a.join("")};
+            """;
+        // "abcdef" -> swap(0,2) => "cbadef" -> reverse => "fedabc" -> slice(1) => "edabc"
+        String url = YouTubeExtractor.decryptSignature("s=abcdef&sp=sig&url=https://example.com/videoplayback?x=1", fakeBaseJs);
+        assertEquals("https://example.com/videoplayback?x=1&sig=edabc", url);
+    }
+
+    @Test
+    void generatesYouTubeSapisidHash() {
+        String auth = YouTubeExtractor.generateSapisidHash("SID=1; SAPISID=my_secret_sid; OTHER=2", "https://www.youtube.com");
+        assertTrue(auth.matches("^SAPISIDHASH \\d+_[0-9a-f]{40}$"), "Unexpected auth header: " + auth);
+        assertEquals("", YouTubeExtractor.generateSapisidHash("SID=only", "https://www.youtube.com"));
+    }
+}
