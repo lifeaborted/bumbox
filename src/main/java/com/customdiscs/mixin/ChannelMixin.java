@@ -3,6 +3,7 @@ package com.customdiscs.mixin;
 import com.customdiscs.audio.BoomboxAudioStream;
 import com.mojang.blaze3d.audio.Channel;
 import net.minecraft.client.sounds.AudioStream;
+import net.minecraft.world.phys.Vec3;
 import org.lwjgl.openal.AL10;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -16,8 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Уменьшает размер OpenAL-буфера для BoomboxAudioStream (~80 мс вместо 1 с),
- * чтобы изменения эквалайзера слышались почти мгновенно, и выполняет настоящую
- * OpenAL-паузу/возобновление без задержки в 4 секунды.
+ * выполняет нативную OpenAL-паузу/возобновление и переключает бумбокс между
+ * режимами "в инвентаре" (relative) и "выброшен на землю" (3D linear attenuation).
  */
 @Mixin(Channel.class)
 public abstract class ChannelMixin {
@@ -29,6 +30,10 @@ public abstract class ChannelMixin {
     @Shadow public abstract void pause();
     @Shadow public abstract void unpause();
     @Shadow public abstract boolean playing();
+    @Shadow public abstract void setRelative(boolean relative);
+    @Shadow public abstract void disableAttenuation();
+    @Shadow public abstract void linearAttenuation(float maxDistance);
+    @Shadow public abstract void setSelfPosition(Vec3 pos);
     @Shadow private void pumpBuffers(int count) { throw new AssertionError(); }
 
     @Inject(method = "attachBufferStream", at = @At("HEAD"), cancellable = true)
@@ -44,12 +49,22 @@ public abstract class ChannelMixin {
     }
 
     @Inject(method = "updateStream", at = @At("HEAD"), cancellable = true)
-    private void customdiscs$syncBoomboxPause(CallbackInfo ci) {
+    private void customdiscs$syncBoomboxState(CallbackInfo ci) {
         if (!(this.stream instanceof BoomboxAudioStream boombox)) return;
         if (!this.initialized.get()) {
             ci.cancel();
             return;
         }
+        if (boombox.isWorldPositioned()) {
+            this.setRelative(false);
+            this.linearAttenuation(64.0f);
+            this.setSelfPosition(new Vec3(boombox.worldX(), boombox.worldY(), boombox.worldZ()));
+        } else {
+            this.setRelative(true);
+            this.disableAttenuation();
+            this.setSelfPosition(Vec3.ZERO);
+        }
+
         if (boombox.isPaused()) {
             if (this.playing()) {
                 this.pause();

@@ -2,6 +2,7 @@ package com.customdiscs.menu;
 
 import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.data.DiscTrackData;
+import com.customdiscs.item.RecordedDiscItem;
 import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
@@ -10,10 +11,12 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
+import java.util.List;
+
 /**
- * Меню бумбокса: один слот под записанную пластинку и инвентарь игрока.
- * Содержимое слота сразу переносится в компонент BOOMBOX_TRACK у предмета,
- * поэтому вытаскивание/установка пластинки переживает закрытие GUI.
+ * Меню бумбокса: один слот под записанную пластинку (одиночную или
+ * многотрековую) и инвентарь игрока. Содержимое слота сразу переносится в
+ * компоненты BOOMBOX_TRACK / BOOMBOX_PLAYLIST у предмета.
  */
 public final class BoomboxMenu extends AbstractContainerMenu {
     public static final int GUI_WIDTH = 360;
@@ -53,16 +56,21 @@ public final class BoomboxMenu extends AbstractContainerMenu {
             }
         };
 
-        DiscTrackData stored = this.sourceStack.get(CustomDiscsMod.BOOMBOX_TRACK);
-        if (stored != null) {
-            this.discContainer.setItem(0, recordedDisc(stored));
+        List<DiscTrackData> storedPlaylist = this.sourceStack.get(CustomDiscsMod.BOOMBOX_PLAYLIST);
+        if (storedPlaylist != null && !storedPlaylist.isEmpty()) {
+            this.discContainer.setItem(0, RecordedDiscItem.fromTracks(storedPlaylist));
+        } else {
+            DiscTrackData stored = this.sourceStack.get(CustomDiscsMod.BOOMBOX_TRACK);
+            if (stored != null) {
+                this.discContainer.setItem(0, recordedDisc(stored));
+            }
         }
 
         addSlot(new Slot(discContainer, 0, DISC_X, DISC_Y) {
             @Override
             public boolean mayPlace(ItemStack stack) {
                 return stack.is(CustomDiscsMod.RECORDED_DISC)
-                    && stack.has(CustomDiscsMod.DISC_TRACK_DATA);
+                    && !RecordedDiscItem.getTracks(stack).isEmpty();
             }
 
             @Override
@@ -83,20 +91,26 @@ public final class BoomboxMenu extends AbstractContainerMenu {
     }
 
     public static ItemStack recordedDisc(DiscTrackData data) {
-        ItemStack stack = new ItemStack(CustomDiscsMod.RECORDED_DISC);
-        stack.set(CustomDiscsMod.DISC_TRACK_DATA, data);
-        return stack;
+        return RecordedDiscItem.fromTracks(List.of(data));
     }
 
-    /** Данные текущей пластинки в слоте (null — слот пуст/не записан). */
+    public String boomboxId() {
+        return boomboxId;
+    }
+
+    /** Все треки текущей пластинки в слоте (пустой список — слот пуст). */
+    public List<DiscTrackData> playlist() {
+        return RecordedDiscItem.getTracks(discContainer.getItem(0));
+    }
+
+    /** Первый трек текущей пластинки в слоте (null — слот пуст/не записан). */
     public DiscTrackData discData() {
-        ItemStack stack = discContainer.getItem(0);
-        if (!stack.is(CustomDiscsMod.RECORDED_DISC)) return null;
-        return stack.get(CustomDiscsMod.DISC_TRACK_DATA);
+        List<DiscTrackData> tracks = playlist();
+        return tracks.isEmpty() ? null : tracks.get(0);
     }
 
     public boolean hasDisc() {
-        return discData() != null;
+        return !playlist().isEmpty();
     }
 
     private void persistToBoombox() {
@@ -106,11 +120,17 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         ItemStack current = findCurrentStack();
         if (current.isEmpty()) return;
 
-        DiscTrackData data = discData();
-        if (data == null) {
+        List<DiscTrackData> tracks = playlist();
+        if (tracks.isEmpty()) {
             current.remove(CustomDiscsMod.BOOMBOX_TRACK);
+            current.remove(CustomDiscsMod.BOOMBOX_PLAYLIST);
         } else {
-            current.set(CustomDiscsMod.BOOMBOX_TRACK, data);
+            current.set(CustomDiscsMod.BOOMBOX_TRACK, tracks.get(0));
+            if (tracks.size() > 1) {
+                current.set(CustomDiscsMod.BOOMBOX_PLAYLIST, List.copyOf(tracks));
+            } else {
+                current.remove(CustomDiscsMod.BOOMBOX_PLAYLIST);
+            }
         }
         owner.getInventory().setChanged();
     }
@@ -152,7 +172,7 @@ public final class BoomboxMenu extends AbstractContainerMenu {
             if (!moveItemStackTo(stack, INV_START, slots.size(), true)) return ItemStack.EMPTY;
         } else {
             if (!stack.is(CustomDiscsMod.RECORDED_DISC)
-                || !stack.has(CustomDiscsMod.DISC_TRACK_DATA)
+                || RecordedDiscItem.getTracks(stack).isEmpty()
                 || !moveItemStackTo(stack, DISC_SLOT, DISC_SLOT + 1, false)) {
                 return ItemStack.EMPTY;
             }

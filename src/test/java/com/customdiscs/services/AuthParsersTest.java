@@ -83,4 +83,21 @@ class AuthParsersTest {
         assertTrue(auth.matches("^SAPISIDHASH \\d+_[0-9a-f]{40}$"), "Unexpected auth header: " + auth);
         assertEquals("", YouTubeExtractor.generateSapisidHash("SID=only", "https://www.youtube.com"));
     }
+
+    @Test
+    void detectsPlaylistUrlsAcrossProviders() {
+        assertTrue(TrackProviders.isPlaylistUrl("https://www.youtube.com/playlist?list=PLabcDEF123_-xyz"));
+        assertEquals("PLabcDEF123_-xyz", TrackProviders.extractYouTubePlaylistId("https://www.youtube.com/playlist?list=PLabcDEF123_-xyz"));
+        assertFalse(TrackProviders.isPlaylistUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RD123"));
+
+        assertTrue(TrackProviders.isPlaylistUrl("https://soundcloud.com/artist/sets/my-mix"));
+        assertFalse(TrackProviders.isPlaylistUrl("https://soundcloud.com/artist/single-track"));
+
+        assertTrue(TrackProviders.isPlaylistUrl("https://music.yandex.ru/users/demo/playlists/1003"));
+        assertFalse(TrackProviders.isPlaylistUrl("https://music.yandex.ru/track/123456"));
+
+        assertTrue(TrackProviders.isPlaylistUrl("https://vk.com/music/playlist/-12345_67890_abc123"));
+        assertTrue(TrackProviders.isPlaylistUrl("https://vk.ru/audio?z=audio_playlist123_456"));
+        assertFalse(TrackProviders.isPlaylistUrl("https://vk.com/audio12345_67890"));
+    }
 }

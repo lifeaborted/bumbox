@@ -21,8 +21,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 
 /**
- * Личный звук бумбокса в инвентаре. Реализует TickableSoundInstance, чтобы
- * SoundEngine каждый тик обновлял громкость и позицию на клиенте.
+ * Звук переносного бумбокса: пока лежит в инвентаре — привязан к игроку (relative=true),
+ * при выбрасывании на землю — становится 3D-источником звука в точке лежащего ItemEntity.
  */
 public final class BoomboxSoundInstance extends AbstractSoundInstance implements TickableSoundInstance {
     private static final ResourceLocation STREAM_ID =
@@ -34,6 +34,7 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
     private volatile BoomboxAudioStream decoded;
     private volatile boolean paused;
     private volatile boolean stopped;
+    private volatile boolean worldPositioned;
 
     public BoomboxSoundInstance(Path audioFile, long startTicksOffset,
                                 Supplier<EqualizerState> stateSupplier,
@@ -65,6 +66,32 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
 
     public boolean isPaused() {
         return paused;
+    }
+
+    public boolean isWorldPositioned() {
+        return worldPositioned;
+    }
+
+    public double targetX() { return this.x; }
+    public double targetY() { return this.y; }
+    public double targetZ() { return this.z; }
+
+    public void setPersonal() {
+        this.worldPositioned = false;
+        this.relative = true;
+        this.attenuation = Attenuation.NONE;
+        this.x = 0.0;
+        this.y = 0.0;
+        this.z = 0.0;
+    }
+
+    public void setWorldPosition(double x, double y, double z) {
+        this.worldPositioned = true;
+        this.relative = false;
+        this.attenuation = Attenuation.LINEAR;
+        this.x = x;
+        this.y = y;
+        this.z = z;
     }
 
     public void markStopped() {

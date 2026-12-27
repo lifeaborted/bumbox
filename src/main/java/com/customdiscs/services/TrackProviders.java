@@ -24,6 +24,10 @@ public final class TrackProviders {
     private static final String YANDEX_SALT = "XGRlBW9FXlekgbPrRHuAle";
     private static final int MAX_HLS_BYTES = 25 * 1024 * 1024;
     private static final Pattern VK_AUDIO_RE = Pattern.compile("audio(-?\\d+_\\d+(?:_[A-Za-z0-9]+)?)");
+    private static final Pattern VK_PLAYLIST_RE = Pattern.compile("playlist/(-?\\d+)_(\\d+)(?:/([A-Za-z0-9]+))?|playlist(-?\\d+)_(\\d+)(?:_([A-Za-z0-9]+))?");
+    private static final Pattern YANDEX_USER_PLAYLIST_RE = Pattern.compile("users/([^/?#]+)/playlists/(\\d+)");
+    private static final Pattern YT_PLAYLIST_RE = Pattern.compile("[?&]list=([A-Za-z0-9_-]+)");
+    private static final Pattern YT_VIDEO_ID_JSON_RE = Pattern.compile("\"videoId\":\"([A-Za-z0-9_-]{11})\"");
 
     public record ResolvedTrack(String source, String artist, String title, int durationSec,
                                 int labelColor, InputStream audioStream, String artwork) {}
@@ -43,6 +47,171 @@ public final class TrackProviders {
         if (url.contains("music.yandex.")) return resolveYandex(url, tokens.yandexToken());
         if (url.contains("vk.com") || url.contains("vk.ru")) return resolveVk(url, tokens);
         throw new IllegalArgumentException("Неподдерживаемый сервис: " + url);
+    }
+
+    /** Возвращает список URL отдельных треков (для плейлистов раскрывает до maxTracks; для одиночных — сам URL). */
+    public static List<String> expandTrackUrls(String url, TokenStore tokens, int maxTracks) throws Exception {
+        int limit = Math.max(1, maxTracks);
+        if (url == null || url.isBlank()) {
+            throw new IllegalArgumentException("Пустая ссылка");
+        }
+        String trimmed = url.trim();
+        if (trimmed.contains("soundcloud.com") && trimmed.contains("/sets/")) {
+            return expandSoundCloudSet(trimmed, limit);
+        }
+        if (trimmed.contains("youtube.com/playlist") && YT_PLAYLIST_RE.matcher(trimmed).find()) {
+            return expandYouTubePlaylist(trimmed, tokens.youtubeCookies(), limit);
+        }
+        if (trimmed.contains("music.yandex.") && YANDEX_USER_PLAYLIST_RE.matcher(trimmed).find()) {
+            return expandYandexPlaylist(trimmed, tokens.yandexToken(), limit);
+        }
+        if ((trimmed.contains("vk.com") || trimmed.contains("vk.ru")) && VK_PLAYLIST_RE.matcher(trimmed).find()) {
+            return expandVkPlaylist(trimmed, tokens, limit);
+        }
+        return List.of(trimmed);
+    }
+
+    public static String extractYouTubePlaylistId(String url) {
+        if (url == null) return "";
+        Matcher m = YT_PLAYLIST_RE.matcher(url);
+        return m.find() ? m.group(1) : "";
+    }
+
+    public static boolean isPlaylistUrl(String url) {
+        if (url == null || url.isBlank()) return false;
+        String u = url.trim();
+        return (u.contains("soundcloud.com") && u.contains("/sets/"))
+            || (u.contains("youtube.com/playlist") && YT_PLAYLIST_RE.matcher(u).find())
+            || (u.contains("music.yandex.") && YANDEX_USER_PLAYLIST_RE.matcher(u).find())
+            || ((u.contains("vk.com") || u.contains("vk.ru")) && VK_PLAYLIST_RE.matcher(u).find());
+    }
+
+    private static List<String> expandSoundCloudSet(String url, int limit) throws Exception {
+        String clientId = scrapeSoundCloudClientId();
+        String api = "https://api-v2.soundcloud.com/resolve?url="
+            + URLEncoder.encode(url, StandardCharsets.UTF_8) + "&client_id=" + clientId;
+        JsonObject set = JsonParser.parseString(getString(api, Map.of())).getAsJsonObject();
+        JsonArray tracks = set.getAsJsonArray("tracks");
+        if (tracks == null || tracks.isEmpty()) {
+            throw new IOException("Плейлист SoundCloud пуст");
+        }
+        List<String> urls = new ArrayList<>();
+        for (JsonElement el : tracks) {
+            if (urls.size() >= limit) break;
+            JsonObject t = el.getAsJsonObject();
+            String perm = image(t, "permalink_url");
+            if (perm.isEmpty() && t.has("id")) {
+                JsonObject full = JsonParser.parseString(
+                    getString("https://api-v2.soundcloud.com/tracks/" + t.get("id").getAsLong() + "?client_id=" + clientId, Map.of())
+                ).getAsJsonObject();
+                perm = image(full, "permalink_url");
+            }
+            if (!perm.isEmpty()) urls.add(perm);
+        }
+        if (urls.isEmpty()) throw new IOException("Не удалось извлечь треки из плейлиста SoundCloud");
+        return urls;
+    }
+
+    private static List<String> expandYouTubePlaylist(String url, String cookies, int limit) throws Exception {
+        String listId = extractYouTubePlaylistId(url);
+        if (listId.isEmpty()) throw new IllegalArgumentException("Некорректная ссылка на плейлист YouTube");
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        if (cookies != null && !cookies.isBlank()) headers.put("Cookie", cookies);
+        String html = getString("https://www.youtube.com/playlist?list=" + listId, headers);
+        LinkedHashSet<String> ids = new LinkedHashSet<>();
+        Matcher m = YT_VIDEO_ID_JSON_RE.matcher(html);
+        while (m.find() && ids.size() < limit) {
+            ids.add(m.group(1));
+        }
+        if (ids.isEmpty()) throw new IOException("Не удалось найти треки в плейлисте YouTube");
+        List<String> urls = new ArrayList<>(ids.size());
+        for (String id : ids) urls.add("https://www.youtube.com/watch?v=" + id);
+        return urls;
+    }
+
+    private static List<String> expandYandexPlaylist(String url, String token, int limit) throws Exception {
+        if (token.isBlank()) throw new IllegalStateException("Нужна авторизация в Яндекс Музыке (кнопка «Акк.»)");
+        Matcher m = YANDEX_USER_PLAYLIST_RE.matcher(url);
+        if (!m.find()) throw new IllegalArgumentException("Некорректная ссылка на плейлист Яндекс Музыки");
+        String user = m.group(1);
+        String kind = m.group(2);
+        Map<String, String> auth = Map.of(
+            "Authorization", "OAuth " + token,
+            "User-Agent", YandexAuthHelper.USER_AGENT
+        );
+        JsonObject root = JsonParser.parseString(
+            getString("https://api.music.yandex.net/users/" + URLEncoder.encode(user, StandardCharsets.UTF_8)
+                + "/playlists/" + kind, auth)
+        ).getAsJsonObject();
+        JsonObject result = root.getAsJsonObject("result");
+        JsonArray tracks = result != null ? result.getAsJsonArray("tracks") : null;
+        if (tracks == null || tracks.isEmpty()) throw new IOException("Плейлист Яндекс Музыки пуст");
+        List<String> urls = new ArrayList<>();
+        for (JsonElement el : tracks) {
+            if (urls.size() >= limit) break;
+            JsonObject obj = el.getAsJsonObject();
+            String id = "";
+            if (obj.has("id") && obj.get("id").isJsonPrimitive()) id = obj.get("id").getAsString();
+            else if (obj.has("track") && obj.get("track").isJsonObject()) id = image(obj.getAsJsonObject("track"), "id");
+            if (!id.isEmpty()) urls.add("https://music.yandex.ru/track/" + id);
+        }
+        if (urls.isEmpty()) throw new IOException("Не удалось извлечь треки из плейлиста Яндекс Музыки");
+        return urls;
+    }
+
+    private static List<String> expandVkPlaylist(String url, TokenStore tokens, int limit) throws Exception {
+        if (!tokens.hasVk()) throw new IllegalStateException("Нужна авторизация в VK (кнопка «Акк.»)");
+        Matcher m = VK_PLAYLIST_RE.matcher(url);
+        if (!m.find()) throw new IllegalArgumentException("Некорректная ссылка на плейлист VK");
+        String ownerId = m.group(1) != null ? m.group(1) : m.group(4);
+        String albumId = m.group(2) != null ? m.group(2) : m.group(5);
+        String accessKey = m.group(3) != null ? m.group(3) : (m.group(6) != null ? m.group(6) : "");
+
+        TokenStore active = tokens;
+        if (active.isVkExpired() && active.canRefreshVk()) {
+            active = tryRefreshAndSaveVk(active);
+        }
+
+        List<Map.Entry<String, String>> params = new ArrayList<>();
+        params.add(Map.entry("owner_id", ownerId));
+        params.add(Map.entry("album_id", albumId));
+        if (!accessKey.isEmpty()) params.add(Map.entry("access_key", accessKey));
+        params.add(Map.entry("count", String.valueOf(limit)));
+        params.add(Map.entry("access_token", active.vkToken()));
+        params.add(Map.entry("v", VkDeviceProfile.API_VERSION_AUDIO));
+        params.add(Map.entry("lang", "ru"));
+
+        JsonObject root = vkSignedPost("audio.get", params, active.vkSecret());
+        if (root.has("error")) {
+            int code = root.getAsJsonObject("error").get("error_code").getAsInt();
+            if ((code == 5 || code == 15 || code == 27) && active.canRefreshVk()) {
+                active = tryRefreshAndSaveVk(active);
+                final String refreshedToken = active.vkToken();
+                params.replaceAll(e -> e.getKey().equals("access_token")
+                    ? Map.entry("access_token", refreshedToken) : e);
+                root = vkSignedPost("audio.get", params, active.vkSecret());
+            }
+        }
+        if (root.has("error")) {
+            JsonObject err = root.getAsJsonObject("error");
+            throw new IOException("VK API ошибка " + err.get("error_code").getAsInt()
+                + ": " + err.get("error_msg").getAsString());
+        }
+        JsonObject resp = root.getAsJsonObject("response");
+        JsonArray items = resp != null ? resp.getAsJsonArray("items") : null;
+        if (items == null || items.isEmpty()) throw new IOException("Плейлист VK пуст или недоступен");
+        List<String> urls = new ArrayList<>();
+        for (JsonElement el : items) {
+            if (urls.size() >= limit) break;
+            JsonObject item = el.getAsJsonObject();
+            String oid = item.get("owner_id").getAsString();
+            String aid = item.get("id").getAsString();
+            String key = image(item, "access_key");
+            String fullId = key.isEmpty() ? (oid + "_" + aid) : (oid + "_" + aid + "_" + key);
+            urls.add("https://vk.com/audio" + fullId);
+        }
+        return urls;
     }
 
     // 1. SoundCloud: автоскрейп 32-символьного client_id без логина

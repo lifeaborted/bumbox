@@ -61,8 +61,13 @@ public final class BoomboxItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> lines,
                                 TooltipFlag flag) {
+        List<DiscTrackData> playlist = stack.get(CustomDiscsMod.BOOMBOX_PLAYLIST);
         DiscTrackData data = stack.get(CustomDiscsMod.BOOMBOX_TRACK);
-        if (data != null) {
+        if (playlist != null && playlist.size() > 1) {
+            lines.add(Component.translatable("tooltip.customdiscs.disc.playlist", playlist.size())
+                .withStyle(ChatFormatting.GOLD));
+            lines.add(Component.literal(playlist.get(0).displayName()).withStyle(ChatFormatting.GRAY));
+        } else if (data != null) {
             lines.add(Component.literal(data.displayName()).withStyle(ChatFormatting.GRAY));
             int minutes = data.durationSec() / 60;
             int seconds = data.durationSec() % 60;

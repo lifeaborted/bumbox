@@ -80,11 +80,14 @@ public final class DiscNetworking {
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
-    public record FinishRecordC2S(DiscTrackData data) implements CustomPacketPayload {
+    public record FinishRecordC2S(DiscTrackData data, boolean append) implements CustomPacketPayload {
         public static final Type<FinishRecordC2S> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(CustomDiscsMod.MOD_ID, "finish_record"));
-        public static final StreamCodec<RegistryFriendlyByteBuf, FinishRecordC2S> CODEC =
-            DiscTrackData.STREAM_CODEC.map(FinishRecordC2S::new, FinishRecordC2S::data);
+        public static final StreamCodec<RegistryFriendlyByteBuf, FinishRecordC2S> CODEC = StreamCodec.composite(
+            DiscTrackData.STREAM_CODEC, FinishRecordC2S::data,
+            ByteBufCodecs.BOOL, FinishRecordC2S::append,
+            FinishRecordC2S::new
+        );
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
@@ -93,6 +96,25 @@ public final class DiscNetworking {
             new Type<>(ResourceLocation.fromNamespaceAndPath(CustomDiscsMod.MOD_ID, "clear_disc"));
         public static final StreamCodec<RegistryFriendlyByteBuf, ClearDiscC2S> CODEC =
             StreamCodec.unit(new ClearDiscC2S());
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
+    public record PrintCoverC2S() implements CustomPacketPayload {
+        public static final Type<PrintCoverC2S> TYPE =
+            new Type<>(ResourceLocation.fromNamespaceAndPath(CustomDiscsMod.MOD_ID, "print_cover"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, PrintCoverC2S> CODEC =
+            StreamCodec.unit(new PrintCoverC2S());
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
+    public record ExtractAlbumDiscC2S(int syncId, int slotIndex) implements CustomPacketPayload {
+        public static final Type<ExtractAlbumDiscC2S> TYPE =
+            new Type<>(ResourceLocation.fromNamespaceAndPath(CustomDiscsMod.MOD_ID, "extract_album_disc"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, ExtractAlbumDiscC2S> CODEC = StreamCodec.composite(
+            ByteBufCodecs.VAR_INT, ExtractAlbumDiscC2S::syncId,
+            ByteBufCodecs.VAR_INT, ExtractAlbumDiscC2S::slotIndex,
+            ExtractAlbumDiscC2S::new
+        );
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
@@ -149,6 +171,8 @@ public final class DiscNetworking {
         PayloadTypeRegistry.playC2S().register(RequestAudioC2S.TYPE, RequestAudioC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(FinishRecordC2S.TYPE, FinishRecordC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(ClearDiscC2S.TYPE, ClearDiscC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(PrintCoverC2S.TYPE, PrintCoverC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(ExtractAlbumDiscC2S.TYPE, ExtractAlbumDiscC2S.CODEC);
         PayloadTypeRegistry.playS2C().register(DownloadChunkS2C.TYPE, DownloadChunkS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(PlayDiscS2C.TYPE, PlayDiscS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(StopDiscS2C.TYPE, StopDiscS2C.CODEC);

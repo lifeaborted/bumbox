@@ -1,9 +1,11 @@
 package com.customdiscs.item;
 
 import com.customdiscs.CustomDiscsMod;
+import com.customdiscs.data.AlbumEntry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -41,11 +43,35 @@ public class WallCover extends net.minecraft.world.entity.decoration.ItemFrame {
         builder.define(DATA_TOP_DIR, (byte) Direction.NORTH.get2DDataValue());
     }
 
+    private static ItemStack normalizeUnitCover(ItemStack stack) {
+        ItemStack unit = stack.copyWithCount(1);
+        unit.set(CustomDiscsMod.COVER_SIZE, 1);
+        unit.remove(CustomDiscsMod.ALBUM_DISCS);
+        return unit;
+    }
+
+    private static boolean hasAlbumDiscs(ItemStack stack) {
+        List<AlbumEntry> entries = stack.get(CustomDiscsMod.ALBUM_DISCS);
+        return entries != null && !entries.isEmpty();
+    }
+
+    private static int coverUnitValue(ItemStack stack) {
+        int s = Math.clamp(stack.getOrDefault(CustomDiscsMod.COVER_SIZE, 1), 1, MAX_POSTER_SIZE);
+        return s * s;
+    }
+
+    private static boolean matchesUnitCover(ItemStack candidate, ItemStack unitTemplate) {
+        if (candidate.isEmpty() || !candidate.is(CustomDiscsMod.ALBUM_COVER)) return false;
+        if (hasAlbumDiscs(candidate)) return false;
+        return ItemStack.isSameItemSameComponents(normalizeUnitCover(candidate), unitTemplate);
+    }
+
     public void place(BlockPos at, Direction direction, Direction topDir, ItemStack stack, int size) {
         this.pos = at;
         this.entityData.set(DATA_SIZE, Math.clamp(size, 1, MAX_POSTER_SIZE));
         this.entityData.set(DATA_TOP_DIR, (byte) normalizeTopDir(direction, topDir).get2DDataValue());
-        setItem(stack.copyWithCount(1), false);
+        // Храним внутри сущности нормализованную 1×1 копию, чтобы дроп size*size не дюпал постеры.
+        setItem(normalizeUnitCover(stack), false);
         setDirection(direction);
     }
 
@@ -160,26 +186,36 @@ public class WallCover extends net.minecraft.world.entity.decoration.ItemFrame {
         ItemStack held = player.getItemInHand(hand);
         if (!held.is(CustomDiscsMod.ALBUM_COVER)) return InteractionResult.PASS;
 
-        ItemStack current = getItem();
-        if (ItemStack.isSameItemSameComponents(held, current)) return InteractionResult.PASS;
+        if (hasAlbumDiscs(held)) {
+            if (!level().isClientSide) {
+                player.displayClientMessage(Component.translatable("tooltip.customdiscs.album.no_place"), true);
+            }
+            return InteractionResult.FAIL;
+        }
+
+        ItemStack replacement = normalizeUnitCover(held);
+        ItemStack current = normalizeUnitCover(getItem());
+        if (ItemStack.isSameItemSameComponents(replacement, current)) return InteractionResult.PASS;
 
         if (!level().isClientSide) {
-            ItemStack replacement = held.copyWithCount(1);
             int size = coverSize();
             int needed = size * size;
 
             if (!player.getAbilities().instabuild) {
-                int available = countMatching(player, replacement);
+                int available = countMatchingUnits(player, replacement);
                 if (available < needed) {
                     player.displayClientMessage(
-                        net.minecraft.network.chat.Component.literal(
+                        Component.literal(
                             "Для замены " + size + "×" + size + " нужно обложек: " + needed + " (есть: " + available + ")"
                         ),
                         true
                     );
                     return InteractionResult.FAIL;
                 }
-                consumeMatching(player, hand, replacement, needed);
+                int change = consumeMatchingUnits(player, hand, replacement, needed);
+                if (change > 0) {
+                    giveBackStacks(player, replacement, change);
+                }
                 giveBackStacks(player, current, needed);
             }
 
@@ -189,36 +225,39 @@ public class WallCover extends net.minecraft.world.entity.decoration.ItemFrame {
         return InteractionResult.sidedSuccess(level().isClientSide);
     }
 
-    private static int countMatching(Player player, ItemStack template) {
+    private static int countMatchingUnits(Player player, ItemStack unitTemplate) {
         int total = 0;
         var inv = player.getInventory();
         for (int i = 0; i < inv.getContainerSize(); i++) {
             ItemStack s = inv.getItem(i);
-            if (!s.isEmpty() && ItemStack.isSameItemSameComponents(s, template)) {
-                total += s.getCount();
+            if (matchesUnitCover(s, unitTemplate)) {
+                total += s.getCount() * coverUnitValue(s);
             }
         }
         return total;
     }
 
-    private static void consumeMatching(Player player, InteractionHand hand, ItemStack template, int amount) {
-        int left = amount;
+    /** Списывает нужное число 1×1 единиц; возвращает сдачу, если крупный постер переплатил. */
+    private static int consumeMatchingUnits(Player player, InteractionHand hand, ItemStack unitTemplate, int neededUnits) {
+        int left = neededUnits;
         ItemStack held = player.getItemInHand(hand);
-        if (!held.isEmpty() && ItemStack.isSameItemSameComponents(held, template)) {
-            int take = Math.min(left, held.getCount());
-            held.shrink(take);
-            left -= take;
-        }
+        left = consumeFromStack(held, unitTemplate, left);
         var inv = player.getInventory();
         for (int i = 0; i < inv.getContainerSize() && left > 0; i++) {
             ItemStack s = inv.getItem(i);
-            if (!s.isEmpty() && ItemStack.isSameItemSameComponents(s, template)) {
-                int take = Math.min(left, s.getCount());
-                s.shrink(take);
-                left -= take;
-            }
+            left = consumeFromStack(s, unitTemplate, left);
         }
         inv.setChanged();
+        return left < 0 ? -left : 0;
+    }
+
+    private static int consumeFromStack(ItemStack s, ItemStack unitTemplate, int left) {
+        if (left <= 0 || !matchesUnitCover(s, unitTemplate)) return left;
+        int unitVal = coverUnitValue(s);
+        int itemsNeeded = (left + unitVal - 1) / unitVal;
+        int take = Math.min(itemsNeeded, s.getCount());
+        s.shrink(take);
+        return left - take * unitVal;
     }
 
     private static void giveBackStacks(Player player, ItemStack template, int amount) {
@@ -247,7 +286,7 @@ public class WallCover extends net.minecraft.world.entity.decoration.ItemFrame {
         if (!level().isClientSide
             && level().getGameRules().getBoolean(GameRules.RULE_DOENTITYDROPS)
             && !(attacker instanceof Player p && p.getAbilities().instabuild)) {
-            ItemStack single = getItem();
+            ItemStack single = normalizeUnitCover(getItem());
             if (!single.isEmpty()) {
                 int remaining = coverSize() * coverSize();
                 int maxStack = Math.max(1, single.getMaxStackSize());
@@ -262,7 +301,7 @@ public class WallCover extends net.minecraft.world.entity.decoration.ItemFrame {
 
     @Override
     public ItemStack getPickResult() {
-        return getItem().copy();
+        return normalizeUnitCover(getItem());
     }
 
     private static long pack(int u, int v) {
@@ -284,7 +323,7 @@ public class WallCover extends net.minecraft.world.entity.decoration.ItemFrame {
         Direction topDir = placed.topDirection();
         Direction u = uAxis(dir, topDir);
         Direction v = vAxis(dir, topDir);
-        ItemStack template = placed.getItem().copyWithCount(1);
+        ItemStack template = normalizeUnitCover(placed.getItem());
         if (template.isEmpty()) return;
 
         BlockPos origin = placed.getPos();
@@ -299,7 +338,7 @@ public class WallCover extends net.minecraft.world.entity.decoration.ItemFrame {
                 if (e.getDirection() != dir) return false;
                 if (e.getPos().get(dir.getAxis()) != planeCoord) return false;
                 if (dir.getAxis().isVertical() && e.topDirection() != topDir) return false;
-                return ItemStack.isSameItemSameComponents(template, e.getItem());
+                return ItemStack.isSameItemSameComponents(template, normalizeUnitCover(e.getItem()));
             });
 
             if (candidates.size() < 2) return;

@@ -12,6 +12,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.Slot;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -41,7 +42,9 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     private static final int VOLUME_WIDTH = 144;
     private static final int VOLUME_Y = 49;
 
+    private Button prevButton;
     private Button playButton;
+    private Button nextButton;
     private Button stopButton;
     private Button repeatButton;
     private Button eqButton;
@@ -61,12 +64,18 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         super.init();
         int x = leftPos;
         int y = topPos;
+        prevButton = addRenderableWidget(Button.builder(
+                Component.translatable("gui.customdiscs.boombox.prev"), b -> ClientBoomboxController.playPrev()
+            ).bounds(x + 204, y + 13, 20, 18).build());
         playButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.play"), b -> onPlay()
-            ).bounds(x + 204, y + 13, 68, 18).build());
+            ).bounds(x + 226, y + 13, 56, 18).build());
+        nextButton = addRenderableWidget(Button.builder(
+                Component.translatable("gui.customdiscs.boombox.next"), b -> ClientBoomboxController.playNext()
+            ).bounds(x + 284, y + 13, 20, 18).build());
         stopButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.stop"), b -> ClientBoomboxController.stopActive()
-            ).bounds(x + 276, y + 13, 72, 18).build());
+            ).bounds(x + 306, y + 13, 42, 18).build());
         repeatButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.repeat.off"),
                 b -> ClientBoomboxController.toggleRepeat()
@@ -87,26 +96,30 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     private void onPlay() {
-        DiscTrackData data = menu.discData();
-        if (data != null) ClientBoomboxController.togglePlayback(data);
+        List<DiscTrackData> playlist = menu.playlist();
+        if (!playlist.isEmpty()) {
+            ClientBoomboxController.togglePlayback(playlist, menu.boomboxId());
+        }
     }
 
     private void refreshState() {
-        DiscTrackData data = menu.discData();
-        ClientBoomboxController.onDiscChanged(data);
+        ClientBoomboxController.onDiscChanged(menu.playlist());
         updateButtons();
     }
 
     private void updateButtons() {
         if (playButton == null) return;
-        DiscTrackData data = menu.discData();
+        List<DiscTrackData> playlist = menu.playlist();
         EqualizerState eq = ClientBoomboxController.equalizer();
-        boolean hasDisc = data != null;
-        boolean pending = hasDisc && ClientBoomboxController.hasPending()
-            && ClientBoomboxController.isCurrent(data);
-        boolean paused = hasDisc && ClientBoomboxController.isPaused(data);
-        boolean playing = hasDisc && ClientBoomboxController.isPlaying(data);
+        boolean hasDisc = !playlist.isEmpty();
+        boolean isCurrent = hasDisc && ClientBoomboxController.isCurrentDisc(playlist);
+        boolean pending = isCurrent && ClientBoomboxController.hasPending();
+        boolean paused = isCurrent && ClientBoomboxController.isPausedDisc(playlist);
+        boolean playing = isCurrent && ClientBoomboxController.isPlayingDisc(playlist);
+        boolean multi = playlist.size() > 1 && isCurrent;
 
+        prevButton.active = multi;
+        nextButton.active = multi;
         playButton.active = hasDisc && !pending;
         if (pending) {
             playButton.setMessage(Component.translatable("gui.customdiscs.boombox.loading"));
@@ -117,7 +130,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         } else {
             playButton.setMessage(Component.translatable("gui.customdiscs.boombox.play"));
         }
-        stopButton.active = hasDisc && ClientBoomboxController.isCurrent(data);
+        stopButton.active = isCurrent;
         repeatButton.setMessage(Component.translatable(ClientBoomboxController.repeat()
             ? "gui.customdiscs.boombox.repeat.on" : "gui.customdiscs.boombox.repeat.off"));
         eqButton.setMessage(Component.translatable(eq.enabled()
@@ -175,7 +188,12 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     @Override
     protected void renderLabels(GuiGraphics graphics, int mouseX, int mouseY) {
         int textX = 36;
-        DiscTrackData data = menu.discData();
+        List<DiscTrackData> playlist = menu.playlist();
+        boolean isCurrent = !playlist.isEmpty() && ClientBoomboxController.isCurrentDisc(playlist);
+        DiscTrackData data = playlist.isEmpty() ? null
+            : (isCurrent && ClientBoomboxController.currentTrack() != null
+                ? ClientBoomboxController.currentTrack()
+                : playlist.get(0));
         graphics.drawString(font, clip(title.getString(), 164), 14, 4, COLOR_TEXT, false);
 
         if (data == null) {
@@ -190,20 +208,25 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
                     ? Component.translatable("gui.customdiscs.boombox.unknown_artist").getString()
                     : data.artist(), 156),
                 textX, 31, COLOR_MUTED, false);
-            graphics.drawString(font, clip(trackMeta(data), 156), textX, 41, COLOR_MUTED, false);
+            String meta = trackMeta(data);
+            if (playlist.size() > 1) {
+                int idx = isCurrent ? (ClientBoomboxController.currentIndex() + 1) : 1;
+                meta = meta + " • " + idx + "/" + playlist.size();
+            }
+            graphics.drawString(font, clip(meta, 156), textX, 41, COLOR_MUTED, false);
         }
 
         int statusColor = COLOR_MUTED;
         String status = Component.translatable("gui.customdiscs.boombox.status.ready").getString();
         if (data == null) {
             status = Component.translatable("gui.customdiscs.boombox.status.empty").getString();
-        } else if (ClientBoomboxController.hasPending() && ClientBoomboxController.isCurrent(data)) {
+        } else if (isCurrent && ClientBoomboxController.hasPending()) {
             status = Component.translatable("gui.customdiscs.boombox.status.loading").getString();
             statusColor = COLOR_WARN;
-        } else if (ClientBoomboxController.isPaused(data)) {
+        } else if (isCurrent && ClientBoomboxController.isPausedDisc(playlist)) {
             status = Component.translatable("gui.customdiscs.boombox.status.paused").getString();
             statusColor = COLOR_WARN;
-        } else if (ClientBoomboxController.isPlaying(data)) {
+        } else if (isCurrent && ClientBoomboxController.isPlayingDisc(playlist)) {
             status = Component.translatable("gui.customdiscs.boombox.status.playing").getString();
             statusColor = COLOR_ACCENT;
         }

@@ -21,6 +21,8 @@ public final class BoomboxAudioStream implements AudioStream {
     private long appliedRevision = Long.MIN_VALUE;
     private boolean appliedEnabled;
     private volatile boolean paused;
+    private volatile boolean worldPositioned;
+    private volatile double worldX, worldY, worldZ;
     private float[] scratch = new float[0];
 
     public BoomboxAudioStream(Path path, long startTicksOffset, Supplier<EqualizerState> stateSupplier)
@@ -40,6 +42,18 @@ public final class BoomboxAudioStream implements AudioStream {
     public boolean isPaused() {
         return paused;
     }
+
+    public void setSpatial(boolean worldPositioned, double x, double y, double z) {
+        this.worldPositioned = worldPositioned;
+        this.worldX = x;
+        this.worldY = y;
+        this.worldZ = z;
+    }
+
+    public boolean isWorldPositioned() { return worldPositioned; }
+    public double worldX() { return worldX; }
+    public double worldY() { return worldY; }
+    public double worldZ() { return worldZ; }
 
     public byte[] cover() {
         return source.cover();

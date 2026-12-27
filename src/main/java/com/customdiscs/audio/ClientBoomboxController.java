@@ -8,6 +8,7 @@ import com.customdiscs.ui.RadioHud;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
@@ -16,15 +17,18 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
- * Клиентский проигрыватель бумбокса: проигрывает пластинку из инвентаря, даже
- * когда GUI закрыт или предмет перекладывается между слотами.
+ * Клиентский проигрыватель бумбокса: проигрывает одиночные и многотрековые
+ * пластинки из инвентаря и продолжает играть как 3D-источник звука, если
+ * бумбокс выброшен на землю.
  */
 public final class ClientBoomboxController {
     private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     private static final long REVISION_STEP = 1L;
     private static final int INVENTORY_GRACE_TICKS = 40;
+    private static final double WORLD_SEARCH_RADIUS = 64.0;
 
     private static boolean initialized;
     private static long revision;
@@ -42,18 +46,33 @@ public final class ClientBoomboxController {
     private static final class Session {
         final DiscTrackData data;
         final BoomboxSoundInstance sound;
+        final List<DiscTrackData> playlist;
+        final int currentIndex;
+        String boomboxId;
         boolean paused;
         int inventoryGraceTicks = INVENTORY_GRACE_TICKS;
         int activeGraceTicks = 20;
         int loadingGraceTicks = 1200;
 
-        Session(DiscTrackData data, BoomboxSoundInstance sound) {
+        Session(DiscTrackData data, BoomboxSoundInstance sound,
+                List<DiscTrackData> playlist, int currentIndex, String boomboxId) {
             this.data = data;
             this.sound = sound;
+            this.playlist = playlist;
+            this.currentIndex = currentIndex;
+            this.boomboxId = boomboxId == null ? "" : boomboxId;
         }
     }
 
-    private record Pending(DiscTrackData data) {}
+    private record Pending(DiscTrackData data, List<DiscTrackData> playlist, int currentIndex, String boomboxId) {}
+
+    private record BoomboxLocation(boolean found, boolean world, double x, double y, double z, String foundId) {
+        static final BoomboxLocation MISSING = new BoomboxLocation(false, false, 0, 0, 0, "");
+        static BoomboxLocation personal(String id) { return new BoomboxLocation(true, false, 0, 0, 0, id); }
+        static BoomboxLocation at(double x, double y, double z, String id) {
+            return new BoomboxLocation(true, true, x, y, z, id);
+        }
+    }
 
     public static void initialize() {
         if (initialized) return;
@@ -159,11 +178,34 @@ public final class ClientBoomboxController {
         return pending != null;
     }
 
-    /** true, если сейчас звучит/загружается или стоит на паузе именно этот трек. */
+    public static DiscTrackData currentTrack() {
+        if (session != null) return session.data;
+        if (pending != null) return pending.data();
+        return null;
+    }
+
+    public static int currentIndex() {
+        if (session != null) return session.currentIndex;
+        if (pending != null) return pending.currentIndex();
+        return 0;
+    }
+
+    public static int playlistSize() {
+        if (session != null) return session.playlist.size();
+        if (pending != null) return pending.playlist().size();
+        return 0;
+    }
+
     public static boolean isCurrent(DiscTrackData data) {
         if (data == null) return false;
         if (session != null && session.data.sha256().equals(data.sha256())) return true;
         return pending != null && pending.data().sha256().equals(data.sha256());
+    }
+
+    public static boolean isCurrentDisc(List<DiscTrackData> tracks) {
+        if (tracks == null || tracks.isEmpty()) return false;
+        if (session != null && samePlaylist(session.playlist, tracks)) return true;
+        return pending != null && samePlaylist(pending.playlist(), tracks);
     }
 
     public static boolean isPlaying(DiscTrackData data) {
@@ -171,26 +213,69 @@ public final class ClientBoomboxController {
             && session.data.sha256().equals(data.sha256());
     }
 
+    public static boolean isPlayingDisc(List<DiscTrackData> tracks) {
+        return session != null && !session.paused && tracks != null && !tracks.isEmpty()
+            && samePlaylist(session.playlist, tracks);
+    }
+
     public static boolean isPaused(DiscTrackData data) {
         return session != null && session.paused && data != null
             && session.data.sha256().equals(data.sha256());
     }
 
+    public static boolean isPausedDisc(List<DiscTrackData> tracks) {
+        return session != null && session.paused && tracks != null && !tracks.isEmpty()
+            && samePlaylist(session.playlist, tracks);
+    }
+
     public static void togglePlayback(DiscTrackData data) {
-        initialize();
         if (data == null) return;
-        if (session != null && session.data.sha256().equals(data.sha256())) {
+        togglePlayback(List.of(data), "");
+    }
+
+    public static void togglePlayback(List<DiscTrackData> tracks, String boomboxId) {
+        initialize();
+        if (tracks == null || tracks.isEmpty()) return;
+        List<DiscTrackData> normalized = List.copyOf(tracks);
+        if (session != null && samePlaylist(session.playlist, normalized)) {
             boolean pause = !session.paused;
             session.paused = pause;
             session.sound.setPaused(pause);
             return;
         }
+        startIndex(normalized, 0, boomboxId == null ? "" : boomboxId, null);
+    }
+
+    public static void playNext() {
+        initialize();
+        List<DiscTrackData> pl = session != null ? session.playlist : pending != null ? pending.playlist() : null;
+        if (pl == null || pl.size() <= 1) return;
+        int cur = session != null ? session.currentIndex : pending.currentIndex();
+        String id = session != null ? session.boomboxId : pending.boomboxId();
+        int next = (cur + 1) % pl.size();
+        startIndex(pl, next, id, null);
+    }
+
+    public static void playPrev() {
+        initialize();
+        List<DiscTrackData> pl = session != null ? session.playlist : pending != null ? pending.playlist() : null;
+        if (pl == null || pl.size() <= 1) return;
+        int cur = session != null ? session.currentIndex : pending.currentIndex();
+        String id = session != null ? session.boomboxId : pending.boomboxId();
+        int prev = (cur - 1 + pl.size()) % pl.size();
+        startIndex(pl, prev, id, null);
+    }
+
+    private static void startIndex(List<DiscTrackData> playlist, int index, String boomboxId, BoomboxLocation loc) {
+        if (playlist == null || playlist.isEmpty()) return;
+        int safeIdx = Math.max(0, Math.min(playlist.size() - 1, index));
+        DiscTrackData data = playlist.get(safeIdx);
         stopActive();
         var cached = DiscCacheManager.clientCache().touchAndGet(data.sha256());
         if (cached.isPresent()) {
-            startNow(data, cached.get());
+            startNow(data, cached.get(), playlist, safeIdx, boomboxId, loc);
         } else {
-            pending = new Pending(data);
+            pending = new Pending(data, playlist, safeIdx, boomboxId == null ? "" : boomboxId);
             ClientPlayNetworking.send(new DiscNetworking.RequestAudioC2S(data.sha256()));
         }
     }
@@ -198,22 +283,33 @@ public final class ClientBoomboxController {
     /** Вызывается из общего клиентского обработчика DownloadChunkS2C. */
     public static void onFileDownloaded(String sha256) {
         if (pending == null || !pending.data().sha256().equals(sha256)) return;
-        DiscTrackData data = pending.data();
+        Pending p = pending;
         pending = null;
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) return;
+        BoomboxLocation loc = findBoomboxLocation(mc, mc.player, p.boomboxId(), p.playlist());
         DiscCacheManager.clientCache().touchAndGet(sha256)
-            .ifPresent(path -> startNow(data, path));
+            .ifPresent(path -> startNow(p.data(), path, p.playlist(), p.currentIndex(), p.boomboxId(), loc));
     }
 
-    private static void startNow(DiscTrackData data, Path path) {
+    private static void startNow(DiscTrackData data, Path path,
+                                 List<DiscTrackData> playlist, int index,
+                                 String boomboxId, BoomboxLocation initialLoc) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) return;
+        BoomboxLocation loc = initialLoc != null ? initialLoc
+            : findBoomboxLocation(mc, mc.player, boomboxId, playlist);
         BoomboxSoundInstance sound = new BoomboxSoundInstance(
             path, 0L, ClientBoomboxController::equalizer, 0.0, 0.0, 0.0
         );
+        if (loc.found() && loc.world()) {
+            sound.setWorldPosition(loc.x(), loc.y(), loc.z());
+        } else {
+            sound.setPersonal();
+        }
         sound.setBoomboxVolume(volume);
-        session = new Session(data, sound);
+        String resolvedId = (boomboxId != null && !boomboxId.isEmpty()) ? boomboxId : loc.foundId();
+        session = new Session(data, sound, playlist, index, resolvedId);
         mc.getSoundManager().play(sound);
         RadioHud.startBoombox(data, sound, 0L);
     }
@@ -229,14 +325,23 @@ public final class ClientBoomboxController {
         }
     }
 
-    /**
-     * При смене/извлечении пластинки в открытом GUI останавливает несовпавший
-     * трек. Закрытие GUI при этом НЕ останавливает музыку.
-     */
     public static void onDiscChanged(DiscTrackData data) {
-        if (session != null && (data == null || !session.data.sha256().equals(data.sha256()))) {
+        if (data == null) {
+            onDiscChanged(List.of());
+        } else {
+            onDiscChanged(List.of(data));
+        }
+    }
+
+    /**
+     * При смене/извлечении пластинки в открытом GUI останавливает несовпавшую
+     * пластинку. Закрытие GUI при этом НЕ останавливает музыку.
+     */
+    public static void onDiscChanged(List<DiscTrackData> tracks) {
+        boolean empty = tracks == null || tracks.isEmpty();
+        if (session != null && (empty || !samePlaylist(session.playlist, tracks))) {
             stopActive();
-        } else if (pending != null && (data == null || !pending.data().sha256().equals(data.sha256()))) {
+        } else if (pending != null && (empty || !samePlaylist(pending.playlist(), tracks))) {
             pending = null;
         }
     }
@@ -250,6 +355,11 @@ public final class ClientBoomboxController {
         }
 
         if (session != null) {
+            BoomboxLocation loc = findBoomboxLocation(mc, mc.player, session.boomboxId, session.playlist);
+            if (loc.found() && session.boomboxId.isEmpty() && !loc.foundId().isEmpty()) {
+                session.boomboxId = loc.foundId();
+            }
+
             if (!mc.getSoundManager().isActive(session.sound)) {
                 if (session.sound.decoded() == null) {
                     // VKRA декодируется целиком в фоне; ждём поток до 60 секунд.
@@ -258,17 +368,19 @@ public final class ClientBoomboxController {
                         session = null;
                     }
                 } else if (session.paused) {
-                    // Пока трек на паузе, не сбрасываем сессию.
                     session.activeGraceTicks = 20;
                 } else if (--session.activeGraceTicks <= 0) {
-                    DiscTrackData finished = session.data;
-                    boolean shouldRepeat = repeat && inventoryHasBoomboxWithTrack(mc.player, finished);
+                    List<DiscTrackData> pl = session.playlist;
+                    int nextIdx = session.currentIndex + 1;
+                    String id = session.boomboxId;
                     RadioHud.stopBoombox();
                     session = null;
-                    if (shouldRepeat) {
-                        var cached = DiscCacheManager.clientCache().touchAndGet(finished.sha256());
-                        if (cached.isPresent()) {
-                            startNow(finished, cached.get());
+
+                    if (loc.found()) {
+                        if (pl.size() > 1 && nextIdx < pl.size()) {
+                            startIndex(pl, nextIdx, id, loc);
+                        } else if (repeat) {
+                            startIndex(pl, 0, id, loc);
                         }
                     }
                 }
@@ -278,8 +390,16 @@ public final class ClientBoomboxController {
                 session.sound.setBoomboxVolume(volume);
                 BoomboxAudioStream stream = session.sound.decoded();
                 if (stream != null) stream.setPaused(session.paused);
-                if (inventoryHasBoomboxWithTrack(mc.player, session.data)) {
+
+                if (loc.found()) {
                     session.inventoryGraceTicks = INVENTORY_GRACE_TICKS;
+                    if (loc.world()) {
+                        session.sound.setWorldPosition(loc.x(), loc.y(), loc.z());
+                        if (stream != null) stream.setSpatial(true, loc.x(), loc.y(), loc.z());
+                    } else {
+                        session.sound.setPersonal();
+                        if (stream != null) stream.setSpatial(false, 0.0, 0.0, 0.0);
+                    }
                 } else if (--session.inventoryGraceTicks <= 0) {
                     stopActive();
                 }
@@ -289,27 +409,77 @@ public final class ClientBoomboxController {
         if (dirty && ++idleSaveTicks >= 40) saveNow();
     }
 
-    private static boolean inventoryHasBoomboxWithTrack(Player player, DiscTrackData data) {
-        if (isBoomboxWithTrack(player.containerMenu.getCarried(), data)) return true;
-        for (ItemStack stack : player.getInventory().items) {
-            if (isBoomboxWithTrack(stack, data)) return true;
+    private static BoomboxLocation findBoomboxLocation(
+        Minecraft mc, Player player, String boomboxId, List<DiscTrackData> playlist
+    ) {
+        ItemStack match = findInInventory(player, boomboxId, playlist);
+        if (!match.isEmpty()) {
+            String id = match.get(CustomDiscsMod.BOOMBOX_ID);
+            return BoomboxLocation.personal(id == null ? "" : id);
         }
-        for (ItemStack stack : player.getInventory().offhand) {
-            if (isBoomboxWithTrack(stack, data)) return true;
+        if (mc.level != null) {
+            List<ItemEntity> dropped = mc.level.getEntitiesOfClass(
+                ItemEntity.class,
+                player.getBoundingBox().inflate(WORLD_SEARCH_RADIUS),
+                e -> !e.isRemoved() && isMatchingBoombox(e.getItem(), boomboxId, playlist)
+            );
+            ItemEntity best = null;
+            double bestDistSq = Double.MAX_VALUE;
+            for (ItemEntity entity : dropped) {
+                double d = entity.distanceToSqr(player);
+                if (d < bestDistSq) {
+                    bestDistSq = d;
+                    best = entity;
+                }
+            }
+            if (best != null) {
+                String id = best.getItem().get(CustomDiscsMod.BOOMBOX_ID);
+                return BoomboxLocation.at(best.getX(), best.getY() + 0.25, best.getZ(), id == null ? "" : id);
+            }
         }
-        for (ItemStack stack : player.getInventory().armor) {
-            if (isBoomboxWithTrack(stack, data)) return true;
-        }
-        for (Slot slot : player.containerMenu.slots) {
-            if (isBoomboxWithTrack(slot.getItem(), data)) return true;
-        }
-        return false;
+        return BoomboxLocation.MISSING;
     }
 
-    private static boolean isBoomboxWithTrack(ItemStack stack, DiscTrackData data) {
+    private static ItemStack findInInventory(Player player, String boomboxId, List<DiscTrackData> playlist) {
+        if (isMatchingBoombox(player.containerMenu.getCarried(), boomboxId, playlist)) {
+            return player.containerMenu.getCarried();
+        }
+        for (ItemStack stack : player.getInventory().items) {
+            if (isMatchingBoombox(stack, boomboxId, playlist)) return stack;
+        }
+        for (ItemStack stack : player.getInventory().offhand) {
+            if (isMatchingBoombox(stack, boomboxId, playlist)) return stack;
+        }
+        for (ItemStack stack : player.getInventory().armor) {
+            if (isMatchingBoombox(stack, boomboxId, playlist)) return stack;
+        }
+        for (Slot slot : player.containerMenu.slots) {
+            if (isMatchingBoombox(slot.getItem(), boomboxId, playlist)) return slot.getItem();
+        }
+        return ItemStack.EMPTY;
+    }
+
+    private static boolean isMatchingBoombox(ItemStack stack, String boomboxId, List<DiscTrackData> playlist) {
         if (stack.isEmpty() || !stack.is(CustomDiscsMod.BOOMBOX)) return false;
+        String storedId = stack.get(CustomDiscsMod.BOOMBOX_ID);
+        if (boomboxId != null && !boomboxId.isEmpty() && storedId != null && !storedId.isEmpty()) {
+            return boomboxId.equals(storedId);
+        }
+        List<DiscTrackData> storedPlaylist = stack.get(CustomDiscsMod.BOOMBOX_PLAYLIST);
+        if (storedPlaylist != null && !storedPlaylist.isEmpty() && samePlaylist(storedPlaylist, playlist)) {
+            return true;
+        }
         DiscTrackData stored = stack.get(CustomDiscsMod.BOOMBOX_TRACK);
-        return stored != null && stored.sha256().equals(data.sha256());
+        return stored != null && !playlist.isEmpty() && stored.sha256().equals(playlist.get(0).sha256());
+    }
+
+    private static boolean samePlaylist(List<DiscTrackData> a, List<DiscTrackData> b) {
+        if (a == b) return true;
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            if (!a.get(i).sha256().equals(b.get(i).sha256())) return false;
+        }
+        return true;
     }
 
     public static void handleDisconnect() {

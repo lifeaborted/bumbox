@@ -6,7 +6,8 @@
     "JukeboxBlockEntityMixin"
   ],
   "client": [
-    "ChannelMixin"
+    "ChannelMixin",
+    "AbstractContainerScreenMixin"
   ],
   "injectors": {
     "defaultRequire": 1

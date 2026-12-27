@@ -6,48 +6,70 @@ import com.customdiscs.block.DiscRecorderMenu;
 import com.customdiscs.block.RecordPlayerBlock;
 import com.customdiscs.block.RecordPlayerBlockEntity;
 import com.customdiscs.block.RecordPlayerMenu;
+import com.customdiscs.data.AlbumEntry;
 import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
-import com.customdiscs.item.RecordedDiscItem;
-import com.customdiscs.item.CoverPrint;
+import com.customdiscs.data.ModConfig;
 import com.customdiscs.item.AlbumCoverItem;
 import com.customdiscs.item.BoomboxItem;
+import com.customdiscs.item.PosterRecipe;
+import com.customdiscs.item.RecordedDiscItem;
 import com.customdiscs.item.WallCover;
 import com.customdiscs.menu.BoomboxMenu;
-import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.MobCategory;
-import net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer;
-import net.minecraft.network.codec.ByteBufCodecs;
-import com.mojang.serialization.Codec;
 import com.customdiscs.network.DiscNetworking;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.serialization.Codec;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.commands.Commands;
 import net.minecraft.core.Registry;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.inventory.MenuType;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
-import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.storage.LevelResource;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class CustomDiscsMod implements ModInitializer {
     public static final String MOD_ID = "customdiscs";
+    public static final int MAX_DISC_PLAYLIST_SIZE = 50;
 
     public static final DataComponentType<DiscTrackData> DISC_TRACK_DATA = Registry.register(
         BuiltInRegistries.DATA_COMPONENT_TYPE, id("track_data"),
         DataComponentType.<DiscTrackData>builder()
             .persistent(DiscTrackData.CODEC)
             .networkSynchronized(DiscTrackData.STREAM_CODEC)
+            .build()
+    );
+
+    public static final DataComponentType<List<DiscTrackData>> DISC_PLAYLIST = Registry.register(
+        BuiltInRegistries.DATA_COMPONENT_TYPE, id("disc_playlist"),
+        DataComponentType.<List<DiscTrackData>>builder()
+            .persistent(DiscTrackData.CODEC.listOf())
+            .networkSynchronized(DiscTrackData.STREAM_CODEC.apply(ByteBufCodecs.list(MAX_DISC_PLAYLIST_SIZE)))
             .build()
     );
 
@@ -64,6 +86,14 @@ public class CustomDiscsMod implements ModInitializer {
         DataComponentType.<DiscTrackData>builder()
             .persistent(DiscTrackData.CODEC)
             .networkSynchronized(DiscTrackData.STREAM_CODEC)
+            .build()
+    );
+
+    public static final DataComponentType<List<DiscTrackData>> BOOMBOX_PLAYLIST = Registry.register(
+        BuiltInRegistries.DATA_COMPONENT_TYPE, id("boombox_playlist"),
+        DataComponentType.<List<DiscTrackData>>builder()
+            .persistent(DiscTrackData.CODEC.listOf())
+            .networkSynchronized(DiscTrackData.STREAM_CODEC.apply(ByteBufCodecs.list(MAX_DISC_PLAYLIST_SIZE)))
             .build()
     );
 
@@ -92,11 +122,24 @@ public class CustomDiscsMod implements ModInitializer {
         DataComponentType.<String>builder().persistent(Codec.STRING)
             .networkSynchronized(ByteBufCodecs.stringUtf8(64)).build()
     );
+    public static final DataComponentType<Integer> COVER_SIZE = Registry.register(
+        BuiltInRegistries.DATA_COMPONENT_TYPE, id("cover_size"),
+        DataComponentType.<Integer>builder().persistent(Codec.intRange(1, WallCover.MAX_POSTER_SIZE))
+            .networkSynchronized(ByteBufCodecs.VAR_INT).build()
+    );
+    public static final DataComponentType<List<AlbumEntry>> ALBUM_DISCS = Registry.register(
+        BuiltInRegistries.DATA_COMPONENT_TYPE, id("album_discs"),
+        DataComponentType.<List<AlbumEntry>>builder()
+            .persistent(AlbumEntry.CODEC.listOf())
+            .networkSynchronized(AlbumEntry.STREAM_CODEC.apply(ByteBufCodecs.list(ModConfig.MAX_ALBUM_MAX_DISCS)))
+            .build()
+    );
     public static final Item ALBUM_COVER = Registry.register(
         BuiltInRegistries.ITEM, id("album_cover"), new AlbumCoverItem(new Item.Properties().stacksTo(16))
     );
-    public static final SimpleCraftingRecipeSerializer<CoverPrint> COVER_RECIPE = Registry.register(
-        BuiltInRegistries.RECIPE_SERIALIZER, id("album_cover"), new SimpleCraftingRecipeSerializer<>(CoverPrint::new)
+    public static final SimpleCraftingRecipeSerializer<PosterRecipe> POSTER_RECIPE = Registry.register(
+        BuiltInRegistries.RECIPE_SERIALIZER, id("album_poster"),
+        new SimpleCraftingRecipeSerializer<>(PosterRecipe::new)
     );
 
     public static final EntityType<WallCover> WALL_COVER = Registry.register(
@@ -153,6 +196,7 @@ public class CustomDiscsMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        ModConfig.load();
         DiscNetworking.registerPayloads();
 
         ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FUNCTIONAL_BLOCKS).register(e -> {
@@ -161,6 +205,37 @@ public class CustomDiscsMod implements ModInitializer {
             e.accept(BOOMBOX);
             e.accept(RECORD_PLAYER_ITEM);
         });
+
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, env) ->
+            dispatcher.register(Commands.literal("customdiscs")
+                .then(Commands.literal("albumlimit")
+                    .executes(ctx -> {
+                        ctx.getSource().sendSuccess(
+                            () -> Component.literal("Лимит пластинок в альбоме: " + ModConfig.albumMaxDiscs()),
+                            false
+                        );
+                        return ModConfig.albumMaxDiscs();
+                    })
+                    .then(Commands.argument("limit", IntegerArgumentType.integer(
+                            ModConfig.MIN_ALBUM_MAX_DISCS, ModConfig.MAX_ALBUM_MAX_DISCS))
+                        .executes(ctx -> {
+                            int value = IntegerArgumentType.getInteger(ctx, "limit");
+                            try {
+                                ModConfig.setAlbumMaxDiscs(value);
+                                ctx.getSource().sendSuccess(
+                                    () -> Component.literal("Лимит пластинок в альбоме установлен: " + value),
+                                    false
+                                );
+                                return value;
+                            } catch (Exception e) {
+                                ctx.getSource().sendFailure(Component.literal("Ошибка сохранения конфига: " + e.getMessage()));
+                                return 0;
+                            }
+                        })
+                    )
+                )
+            )
+        );
 
         ServerLifecycleEvents.SERVER_STARTING.register(server ->
             DiscCacheManager.initServer(server.getWorldPath(LevelResource.ROOT))
@@ -179,7 +254,7 @@ public class CustomDiscsMod implements ModInitializer {
                 var player = ctx.player();
                 if (!DiscCacheManager.serverCache().exists(payload.data().sha256())) return;
                 if (player.containerMenu instanceof DiscRecorderMenu menu) {
-                    if (menu.writeTrackToSlot(payload.data())) {
+                    if (menu.writeTrackToSlot(payload.data(), payload.append())) {
                         DiscNetworking.prePushToOtherPlayers(ctx.server(), player, payload.data().sha256());
                     }
                 }
@@ -191,6 +266,46 @@ public class CustomDiscsMod implements ModInitializer {
                 if (ctx.player().containerMenu instanceof DiscRecorderMenu menu) {
                     menu.clearDiscToBlank();
                 }
+            })
+        );
+
+        ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.PrintCoverC2S.TYPE, (payload, ctx) ->
+            ctx.server().execute(() -> {
+                var player = ctx.player();
+                if (player.containerMenu instanceof DiscRecorderMenu menu) {
+                    menu.printCover(player);
+                }
+            })
+        );
+
+        ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.ExtractAlbumDiscC2S.TYPE, (payload, ctx) ->
+            ctx.server().execute(() -> {
+                var player = ctx.player();
+                var menu = player.containerMenu;
+                if (menu.containerId != payload.syncId()) return;
+                if (payload.slotIndex() < 0 || payload.slotIndex() >= menu.slots.size()) return;
+                ItemStack carried = menu.getCarried();
+                if (!carried.is(ALBUM_COVER) || carried.getCount() != 1) return;
+                List<AlbumEntry> entries = carried.get(ALBUM_DISCS);
+                if (entries == null || entries.isEmpty()) return;
+
+                Slot slot = menu.slots.get(payload.slotIndex());
+                if (slot.hasItem()) return;
+
+                List<AlbumEntry> mutable = new ArrayList<>(entries);
+                AlbumEntry popped = mutable.remove(mutable.size() - 1); // LIFO — последняя добавленная
+                ItemStack disc = RecordedDiscItem.fromTracks(popped.tracks());
+                if (disc.isEmpty() || !slot.mayPlace(disc)) return;
+
+                if (mutable.isEmpty()) {
+                    carried.remove(ALBUM_DISCS);
+                } else {
+                    carried.set(ALBUM_DISCS, List.copyOf(mutable));
+                }
+                slot.setByPlayer(disc);
+                player.level().playSound(null, player.blockPosition(),
+                    SoundEvents.BUNDLE_REMOVE_ONE, SoundSource.PLAYERS, 0.8f, 1.0f);
+                menu.broadcastChanges();
             })
         );
 
