@@ -3,6 +3,8 @@ package com.customdiscs.services;
 
 import com.customdiscs.data.TokenStore;
 import com.google.gson.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
@@ -17,6 +19,7 @@ import java.util.*;
 import java.util.regex.*;
 
 public final class TrackProviders {
+    private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     private static final HttpClient HTTP = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(10))
         .followRedirects(HttpClient.Redirect.NORMAL)
@@ -31,6 +34,145 @@ public final class TrackProviders {
 
     public record ResolvedTrack(String source, String artist, String title, int durationSec,
                                 int labelColor, InputStream audioStream, String artwork) {}
+
+    public record FavoriteTrack(String source, String url, String artist, String title,
+                                int durationSec, int labelColor, String artwork) {}
+
+    /** Выгружает список избранных треков пользователя из VK или Яндекс Музыки. */
+    public static List<FavoriteTrack> fetchFavorites(String service, TokenStore tokens, int limit) throws Exception {
+        int cap = Math.max(1, Math.min(200, limit));
+        if ("vk".equalsIgnoreCase(service)) {
+            return fetchVkFavorites(tokens, cap);
+        }
+        if ("yandex".equalsIgnoreCase(service)) {
+            return fetchYandexFavorites(tokens, cap);
+        }
+        throw new IllegalArgumentException("Избранное пока поддерживается для VK и Яндекс Музыки");
+    }
+
+    private static List<FavoriteTrack> fetchVkFavorites(TokenStore tokens, int limit) throws Exception {
+        if (!tokens.hasVk()) throw new IllegalStateException("Нужна авторизация в VK");
+        TokenStore active = tokens;
+        if (active.isVkExpired() && active.canRefreshVk()) {
+            active = tryRefreshAndSaveVk(active);
+        }
+        List<Map.Entry<String, String>> params = new ArrayList<>();
+        params.add(Map.entry("count", String.valueOf(limit)));
+        params.add(Map.entry("offset", "0"));
+        params.add(Map.entry("access_token", active.vkToken()));
+        params.add(Map.entry("v", VkDeviceProfile.API_VERSION_AUDIO));
+        params.add(Map.entry("lang", "ru"));
+
+        JsonObject root = vkSignedPost("audio.get", params, active.vkSecret());
+        if (root.has("error")) {
+            int code = root.getAsJsonObject("error").get("error_code").getAsInt();
+            if ((code == 5 || code == 15 || code == 27) && active.canRefreshVk()) {
+                active = tryRefreshAndSaveVk(active);
+                final String refreshed = active.vkToken();
+                params.replaceAll(e -> e.getKey().equals("access_token")
+                    ? Map.entry("access_token", refreshed) : e);
+                root = vkSignedPost("audio.get", params, active.vkSecret());
+            }
+        }
+        if (root.has("error")) {
+            JsonObject err = root.getAsJsonObject("error");
+            throw new IOException("VK API ошибка " + err.get("error_code").getAsInt()
+                + ": " + err.get("error_msg").getAsString());
+        }
+        JsonObject resp = root.getAsJsonObject("response");
+        JsonArray items = resp != null ? resp.getAsJsonArray("items") : null;
+        if (items == null || items.isEmpty()) return List.of();
+        List<FavoriteTrack> list = new ArrayList<>();
+        for (JsonElement el : items) {
+            if (list.size() >= limit) break;
+            JsonObject item = el.getAsJsonObject();
+            String oid = item.get("owner_id").getAsString();
+            String aid = item.get("id").getAsString();
+            String key = image(item, "access_key");
+            String fullId = key.isEmpty() ? (oid + "_" + aid) : (oid + "_" + aid + "_" + key);
+            list.add(new FavoriteTrack(
+                "vk",
+                "https://vk.com/audio" + fullId,
+                image(item, "artist"),
+                image(item, "title"),
+                item.has("duration") ? item.get("duration").getAsInt() : 0,
+                0x2787F5,
+                pickVkArtwork(item)
+            ));
+        }
+        return list;
+    }
+
+    private static List<FavoriteTrack> fetchYandexFavorites(TokenStore tokens, int limit) throws Exception {
+        if (!tokens.hasYandex()) throw new IllegalStateException("Нужна авторизация в Яндекс Музыке");
+        Map<String, String> auth = Map.of(
+            "Authorization", "OAuth " + tokens.yandexToken(),
+            "User-Agent", YandexAuthHelper.USER_AGENT
+        );
+        String uid = tokens.yandexUserId();
+        if (uid == null || uid.isBlank()) {
+            YandexAuthHelper.ValidationResult vr = YandexAuthHelper.validateToken(tokens.yandexToken());
+            if (!vr.ok() || vr.userId().isEmpty()) {
+                throw new IOException("Не удалось получить UID Яндекса: " + vr.error());
+            }
+            uid = vr.userId();
+        }
+        JsonObject likesRoot = JsonParser.parseString(
+            getString("https://api.music.yandex.net/users/" + uid + "/likes/tracks", auth)
+        ).getAsJsonObject();
+        JsonArray tracksArr = likesRoot.getAsJsonObject("result")
+            .getAsJsonObject("library").getAsJsonArray("tracks");
+        if (tracksArr == null || tracksArr.isEmpty()) return List.of();
+
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < tracksArr.size() && ids.size() < limit; i++) {
+            JsonObject t = tracksArr.get(i).getAsJsonObject();
+            if (t.has("id") && t.get("id").isJsonPrimitive()) ids.add(t.get("id").getAsString());
+        }
+        if (ids.isEmpty()) return List.of();
+
+        HttpRequest req = HttpRequest.newBuilder(URI.create("https://api.music.yandex.net/tracks"))
+            .timeout(Duration.ofSeconds(15))
+            .header("Authorization", "OAuth " + tokens.yandexToken())
+            .header("User-Agent", YandexAuthHelper.USER_AGENT)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .POST(HttpRequest.BodyPublishers.ofString("track-ids=" + String.join(",", ids)))
+            .build();
+        HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            throw new IOException("Яндекс HTTP " + resp.statusCode());
+        }
+        JsonArray metaArr = JsonParser.parseString(resp.body()).getAsJsonObject().getAsJsonArray("result");
+        if (metaArr == null) return List.of();
+        List<FavoriteTrack> list = new ArrayList<>();
+        for (JsonElement el : metaArr) {
+            JsonObject obj = el.getAsJsonObject();
+            String id = obj.has("id") ? obj.get("id").getAsString() : "";
+            if (id.isEmpty()) continue;
+            String title = image(obj, "title");
+            StringBuilder artistSb = new StringBuilder();
+            if (obj.has("artists") && obj.get("artists").isJsonArray()) {
+                JsonArray arr = obj.getAsJsonArray("artists");
+                for (int i = 0; i < arr.size(); i++) {
+                    if (i > 0) artistSb.append(", ");
+                    artistSb.append(image(arr.get(i).getAsJsonObject(), "name"));
+                }
+            }
+            int dur = obj.has("durationMs") ? obj.get("durationMs").getAsInt() / 1000 : 0;
+            String coverUri = image(obj, "coverUri");
+            String artwork = coverUri.isEmpty() ? "" : "https://" + coverUri.replace("%%", "600x600");
+            list.add(new FavoriteTrack(
+                "yandex",
+                "https://music.yandex.ru/track/" + id,
+                artistSb.length() > 0 ? artistSb.toString() : "Yandex",
+                title,
+                dur,
+                0xFFCC00,
+                artwork
+            ));
+        }
+        return list;
+    }
 
     private static String image(JsonObject obj, String... path) {
         JsonElement value = obj;
@@ -261,12 +403,16 @@ public final class TrackProviders {
         List<YouTubeExtractor.StreamCandidate> candidates = new ArrayList<>(ext.candidates());
         Exception lastErr = null;
 
-        InputStream stream = tryOpenCandidates(candidates, e -> {});
+        InputStream stream = tryOpenCandidates(candidates, e ->
+            LOGGER.warn("YouTube candidate failed: {}", e.getMessage()));
         if (stream == null) {
             List<YouTubeExtractor.StreamCandidate> fallbacks =
                 YouTubeExtractor.extractFallbackCandidates(HTTP, ext.videoId(), cookies);
             final Exception[] holder = {null};
-            stream = tryOpenCandidates(fallbacks, e -> holder[0] = e);
+            stream = tryOpenCandidates(fallbacks, e -> {
+                LOGGER.warn("YouTube fallback failed: {}", e.getMessage());
+                holder[0] = e;
+            });
             lastErr = holder[0];
         }
         if (stream == null) {

@@ -30,6 +30,7 @@ public abstract class AbstractContainerScreenMixin {
     @Inject(method = "slotClicked", at = @At("HEAD"), cancellable = true)
     private void customdiscs$extractAlbumDisc(Slot slot, int slotId, int button, ClickType clickType, CallbackInfo ci) {
         if (slot == null || slot.hasItem()) return;
+        if (slotId < 0 || slotId >= this.menu.slots.size()) return;
         if (clickType != ClickType.PICKUP || button != 0) return;
         if (!Screen.hasControlDown()) return;
 
@@ -39,7 +40,8 @@ public abstract class AbstractContainerScreenMixin {
         List<AlbumEntry> entries = carried.get(CustomDiscsMod.ALBUM_DISCS);
         if (entries == null || entries.isEmpty()) return;
 
-        ClientPlayNetworking.send(new DiscNetworking.ExtractAlbumDiscC2S(this.menu.containerId, slot.index));
+        // Используем slotId (индекс в menu.slots), а не container-локальный slot.index!
+        ClientPlayNetworking.send(new DiscNetworking.ExtractAlbumDiscC2S(this.menu.containerId, slotId));
         ci.cancel();
     }
 }

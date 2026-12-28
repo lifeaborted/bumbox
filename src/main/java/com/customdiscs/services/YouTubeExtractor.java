@@ -368,7 +368,9 @@ public final class YouTubeExtractor {
             }
         }
 
-        if (!cookies.isEmpty()) {
+        // Cookies и SAPISIDHASH отправляем только WEB-клиенту: мобильные VISIONOS/ANDROID_VR
+        // работают без кук, а подмешивание Cookie часто вызывает HTTP 403 на googlevideo.com.
+        if ("WEB".equals(clientKey) && !cookies.isEmpty()) {
             req.header("Cookie", cookies);
             String sapisidAuth = generateSapisidHash(cookies, "https://www.youtube.com");
             if (!sapisidAuth.isEmpty()) {
@@ -406,7 +408,7 @@ public final class YouTubeExtractor {
         h.put("User-Agent", ua);
         h.put("Origin", "https://www.youtube.com");
         h.put("Referer", "https://www.youtube.com/");
-        if (!cookies.isEmpty()) {
+        if ("WEB".equals(clientKey) && !cookies.isEmpty()) {
             h.put("Cookie", cookies);
         }
         return h;
@@ -458,6 +460,8 @@ public final class YouTubeExtractor {
             }
         }
 
+        // Приоритет HLS (itag 234/233) первым: не зависит от JS n-token и poToken на Java 21 (обходит HTTP 403).
+        list.addAll(hlsCandidates);
         for (JsonObject fmt : new JsonObject[]{itag140, otherM4a}) {
             if (fmt == null) continue;
             String url = resolveFormatUrl(fmt, baseJs);
@@ -465,8 +469,6 @@ public final class YouTubeExtractor {
                 list.add(new StreamCandidate(url, false, headers));
             }
         }
-        // HLS (itag 234/233) как приоритетный fallback перед itag 18
-        list.addAll(hlsCandidates);
         if (itag18 != null) {
             String url = resolveFormatUrl(itag18, baseJs);
             if (!url.isEmpty()) {

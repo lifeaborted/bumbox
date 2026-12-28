@@ -13,3 +13,6 @@ extension/
 *.ps1
 *.zip
 logs/
+tools/AuthHelper/bin/
+tools/AuthHelper/obj/
+tools/AuthHelper/out/

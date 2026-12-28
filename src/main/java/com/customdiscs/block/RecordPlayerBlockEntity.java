@@ -2,6 +2,7 @@ package com.customdiscs.block;
 
 import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.data.DiscTrackData;
+import com.customdiscs.menu.BoomboxMenu;
 import com.customdiscs.network.DiscNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -22,13 +23,14 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * Поставленный в мире проигрыватель: хранит одну записанную пластинку и
- * запускает её воспроизведение для игроков в радиусе 64 блоков. Слот доступен
- * через меню блока, а обложка — через синхронизированный предмет в рендерере.
+ * Поставленная в мире музыкальная станция / проигрыватель: принимает записанные
+ * пластинки (одиночные/многотрековые) и альбомы с пластинками, автоматически
+ * переключая треки для всех игроков в радиусе 64 блоков.
  */
 public final class RecordPlayerBlockEntity extends BlockEntity implements Container {
     public static final int DISC_SLOT = 0;
@@ -37,16 +39,22 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
     private final NonNullList<ItemStack> items = NonNullList.withSize(1, ItemStack.EMPTY);
     private final Set<UUID> listeners = new HashSet<>();
     private boolean playing;
+    private int trackIndex;
     private long ticksPlayed;
 
     public RecordPlayerBlockEntity(BlockPos pos, BlockState state) {
         super(CustomDiscsMod.RECORD_PLAYER_BLOCK_ENTITY, pos, state);
     }
 
+    public List<DiscTrackData> playlist() {
+        return BoomboxMenu.tracksOf(items.get(DISC_SLOT));
+    }
+
     public DiscTrackData trackData() {
-        ItemStack stack = items.get(DISC_SLOT);
-        if (!stack.is(CustomDiscsMod.RECORDED_DISC)) return null;
-        return stack.get(CustomDiscsMod.DISC_TRACK_DATA);
+        List<DiscTrackData> list = playlist();
+        if (list.isEmpty()) return null;
+        int safe = Math.max(0, Math.min(list.size() - 1, trackIndex));
+        return list.get(safe);
     }
 
     public boolean isPlaying() {
@@ -111,10 +119,11 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
 
     private void contentChanged() {
         if (level != null && !level.isClientSide) {
-            DiscTrackData data = trackData();
-            if (data != null) {
+            List<DiscTrackData> list = playlist();
+            if (!list.isEmpty()) {
                 stopPlayback();
                 playing = true;
+                trackIndex = 0;
                 ticksPlayed = 0L;
                 listeners.clear();
             } else if (playing) {
@@ -125,15 +134,35 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
     }
 
     /**
-     * Серверный тик: рассылает старт/стоп звука слушателям и следит за концом
-     * трека. Так проигрыватель слышен всем рядом, как ванильный музыкальный
-     * автомат, и работает без открытого GUI.
+     * Серверный тик: рассылает старт/стоп звука слушателям и автоматически
+     * переходит к следующему треку внутри многотрековой пластинки или альбома.
      */
     public static void serverTick(Level level, BlockPos pos, BlockState state,
                                   RecordPlayerBlockEntity be) {
         if (!(level instanceof ServerLevel serverLevel) || !be.playing) return;
-        DiscTrackData data = be.trackData();
-        if (data == null || be.ticksPlayed >= data.durationSec() * 20L) {
+        List<DiscTrackData> list = be.playlist();
+        if (list.isEmpty()) {
+            be.stopPlayback();
+            be.setChanged();
+            return;
+        }
+        if (be.trackIndex >= list.size()) {
+            be.stopPlayback();
+            be.setChanged();
+            return;
+        }
+        DiscTrackData data = list.get(be.trackIndex);
+        long limitTicks = Math.max(20L, data.durationSec() * 20L);
+        if (be.ticksPlayed >= limitTicks) {
+            int nextIndex = be.trackIndex + 1;
+            if (nextIndex < list.size()) {
+                be.stopListenersOnly(serverLevel, pos);
+                be.trackIndex = nextIndex;
+                be.ticksPlayed = 0L;
+                be.playing = true;
+                be.setChanged();
+                return;
+            }
             be.stopPlayback();
             be.setChanged();
             return;
@@ -152,16 +181,22 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
         be.ticksPlayed++;
     }
 
+    private void stopListenersOnly(ServerLevel serverLevel, BlockPos pos) {
+        for (ServerPlayer player : serverLevel.players()) {
+            if (listeners.remove(player.getUUID())) {
+                DiscNetworking.sendStopToPlayer(player, pos);
+            }
+        }
+        listeners.clear();
+    }
+
     public void stopPlayback() {
         boolean wasPlaying = playing;
         playing = false;
+        trackIndex = 0;
         ticksPlayed = 0L;
         if (wasPlaying && level instanceof ServerLevel serverLevel) {
-            for (ServerPlayer player : serverLevel.players()) {
-                if (listeners.remove(player.getUUID())) {
-                    DiscNetworking.sendStopToPlayer(player, worldPosition);
-                }
-            }
+            stopListenersOnly(serverLevel, worldPosition);
         }
         listeners.clear();
     }
@@ -194,6 +229,7 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
         super.saveAdditional(tag, registries);
         ContainerHelper.saveAllItems(tag, items, registries);
         tag.putBoolean("Playing", playing);
+        tag.putInt("TrackIndex", trackIndex);
         tag.putLong("TicksPlayed", ticksPlayed);
     }
 
@@ -201,8 +237,9 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         ContainerHelper.loadAllItems(tag, items, registries);
+        trackIndex = Math.max(0, tag.getInt("TrackIndex"));
         ticksPlayed = Math.max(0L, tag.getLong("TicksPlayed"));
-        playing = trackData() != null
+        playing = !playlist().isEmpty()
             && (!tag.contains("Playing") || tag.getBoolean("Playing"));
         listeners.clear();
     }

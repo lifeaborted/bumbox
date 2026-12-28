@@ -2,6 +2,7 @@ package com.customdiscs.block;
 
 import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.data.DiscTrackData;
+import com.customdiscs.menu.BoomboxMenu;
 import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
@@ -10,22 +11,23 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
+import java.util.List;
+
 /**
- * Меню поставленного проигрывателя: один слот под записанную пластинку и
- * инвентарь игрока, как у верстака. Пластинка хранится в BlockEntity, поэтому
- * остаётся в блоке после закрытия экрана.
+ * Меню поставленной музыкальной станции: слот под записанную пластинку
+ * (одиночную/многотрековую) или альбом с пластинками, плюс инвентарь игрока.
  */
 public final class RecordPlayerMenu extends AbstractContainerMenu {
-    public static final int GUI_WIDTH = 208;
-    public static final int GUI_HEIGHT = 190;
+    public static final int GUI_WIDTH = 360;
+    public static final int GUI_HEIGHT = 240;
     public static final int DISC_SLOT = 0;
     public static final int INV_START = 1;
     public static final int HOTBAR_START = 28;
-    public static final int DISC_X = 18;
+    public static final int DISC_X = 14;
     public static final int DISC_Y = 26;
-    public static final int INV_X = 23;
-    public static final int INV_Y = 96;
-    public static final int HOTBAR_Y = 154;
+    public static final int INV_X = 99;
+    public static final int INV_Y = 158;
+    public static final int HOTBAR_Y = 216;
 
     private final Container discContainer;
 
@@ -46,8 +48,7 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
         addSlot(new Slot(discContainer, 0, DISC_X, DISC_Y) {
             @Override
             public boolean mayPlace(ItemStack stack) {
-                return stack.is(CustomDiscsMod.RECORDED_DISC)
-                    && stack.has(CustomDiscsMod.DISC_TRACK_DATA);
+                return BoomboxMenu.isPlayableItem(stack);
             }
 
             @Override
@@ -67,10 +68,17 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
         }
     }
 
+    public List<DiscTrackData> playlist() {
+        return BoomboxMenu.tracksOf(discContainer.getItem(0));
+    }
+
     public DiscTrackData discData() {
-        ItemStack stack = discContainer.getItem(0);
-        if (!stack.is(CustomDiscsMod.RECORDED_DISC)) return null;
-        return stack.get(CustomDiscsMod.DISC_TRACK_DATA);
+        List<DiscTrackData> tracks = playlist();
+        return tracks.isEmpty() ? null : tracks.get(0);
+    }
+
+    public ItemStack insertedItem() {
+        return discContainer.getItem(0);
     }
 
     @Override
@@ -83,8 +91,7 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
         if (index == DISC_SLOT) {
             if (!moveItemStackTo(stack, INV_START, slots.size(), true)) return ItemStack.EMPTY;
         } else {
-            if (!stack.is(CustomDiscsMod.RECORDED_DISC)
-                || !stack.has(CustomDiscsMod.DISC_TRACK_DATA)
+            if (!BoomboxMenu.isPlayableItem(stack)
                 || !moveItemStackTo(stack, DISC_SLOT, DISC_SLOT + 1, false)) {
                 return ItemStack.EMPTY;
             }

@@ -407,6 +407,7 @@ public final class ClientBoomboxController {
         }
 
         if (dirty && ++idleSaveTicks >= 40) saveNow();
+        com.customdiscs.ui.RecordPlayerScreen.tickStation();
     }
 
     private static BoomboxLocation findBoomboxLocation(
@@ -483,6 +484,7 @@ public final class ClientBoomboxController {
     }
 
     public static void handleDisconnect() {
+        com.customdiscs.ui.RecordPlayerScreen.stopStationStream();
         stopActive();
         saveNow();
     }

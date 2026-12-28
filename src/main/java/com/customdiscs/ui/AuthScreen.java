@@ -4,6 +4,7 @@ package com.customdiscs.ui;
 import com.customdiscs.data.TokenStore;
 import com.customdiscs.services.VkAuthClient;
 import com.customdiscs.services.VkDeviceProfile;
+import com.customdiscs.services.WebViewAuthLauncher;
 import com.customdiscs.services.YandexAuthHelper;
 import com.customdiscs.services.YouTubeExtractor;
 import com.google.zxing.BarcodeFormat;
@@ -113,46 +114,54 @@ public class AuthScreen extends Screen {
             statusText = "Токен VK удалён";
         }).bounds(left + 204, vkY + 30, 42, 18).build());
 
-        // --- VK: VKHost (vk.com, ID 6287487) ---
+        // --- VK: VKHost (vk.com, ID 6287487) + WebView2 ---
+        addRenderableWidget(Button.builder(Component.literal("Web"), btn -> launchWebView("vk"))
+            .bounds(left, vkY + 51, 34, 18).build());
+
         addRenderableWidget(Button.builder(Component.literal("VKHost"), btn ->
             Util.getPlatform().openUri(VkDeviceProfile.VK_HOST_URL))
-            .bounds(left, vkY + 51, 46, 18).build());
+            .bounds(left + 36, vkY + 51, 44, 18).build());
 
-        vkHostBox = new EditBox(font, left + 50, vkY + 52, 152, 16, Component.literal("VKHost URL"));
+        vkHostBox = new EditBox(font, left + 83, vkY + 52, 129, 16, Component.literal("VKHost URL"));
         vkHostBox.setMaxLength(1024);
-        vkHostBox.setHint(Component.literal("URL vkhost (vk.com, ID 6287487)"));
+        vkHostBox.setHint(Component.literal("vkhost (6287487)"));
         addRenderableWidget(vkHostBox);
 
         vkHostApplyBtn = addRenderableWidget(Button.builder(Component.literal("OK"), btn -> applyVkHost())
-            .bounds(left + 206, vkY + 51, 40, 18).build());
+            .bounds(left + 215, vkY + 51, 31, 18).build());
 
         // --- Yandex ---
         int yaY = vkY + 78;
-        addRenderableWidget(Button.builder(Component.literal("Открыть Яндекс"), btn ->
+        addRenderableWidget(Button.builder(Component.literal("WebView Яндекс"), btn -> launchWebView("yandex"))
+            .bounds(left, yaY + 11, 102, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Браузер"), btn ->
             Util.getPlatform().openUri(YandexAuthHelper.AUTHORIZE_URL))
-            .bounds(left, yaY + 11, 146, 18).build());
+            .bounds(left + 105, yaY + 11, 68, 18).build());
         addRenderableWidget(Button.builder(Component.literal("Выйти"), btn -> {
             saveTokens(tokens.withYandex("", ""));
             statusText = "Токен Яндекса удалён";
-        }).bounds(left + 150, yaY + 11, 96, 18).build());
+        }).bounds(left + 176, yaY + 11, 70, 18).build());
 
-        yandexBox = new EditBox(font, left, yaY + 33, 202, 16, Component.literal("Yandex URL"));
+        yandexBox = new EditBox(font, left, yaY + 33, 212, 16, Component.literal("Yandex URL"));
         yandexBox.setMaxLength(1024);
         yandexBox.setHint(Component.literal("URL после входа или токен"));
         addRenderableWidget(yandexBox);
 
         yandexApplyBtn = addRenderableWidget(Button.builder(Component.literal("OK"), btn -> applyYandex())
-            .bounds(left + 206, yaY + 32, 40, 18).build());
+            .bounds(left + 215, yaY + 32, 31, 18).build());
 
-        // --- YouTube cookies (optional) ---
+        // --- YouTube cookies (optional + WebView2) ---
         int ytY = yaY + 56;
-        youtubeCookiesBox = new EditBox(font, left, ytY + 11, 142, 16, Component.literal("YouTube cookies"));
+        youtubeCookiesBox = new EditBox(font, left, ytY + 11, 120, 16, Component.literal("YouTube cookies"));
         youtubeCookiesBox.setMaxLength(32768);
-        youtubeCookiesBox.setHint(Component.literal("Путь к cookies.txt или Cookie"));
+        youtubeCookiesBox.setHint(Component.literal("cookies.txt или Cookie"));
         if (tokens.hasYoutubeCookies()) {
             youtubeCookiesBox.setValue(tokens.youtubeCookies());
         }
         addRenderableWidget(youtubeCookiesBox);
+
+        addRenderableWidget(Button.builder(Component.literal("Web"), btn -> launchWebView("youtube"))
+            .bounds(left + 123, ytY + 10, 34, 18).build());
 
         addRenderableWidget(Button.builder(Component.literal("Сохр."), btn -> {
             String raw = youtubeCookiesBox.getValue().trim();
@@ -173,13 +182,13 @@ public class AuthScreen extends Screen {
             saveTokens(tokens.withYoutubeCookies(normalized));
             youtubeCookiesBox.setValue(normalized);
             statusText = "Cookies YT сохранены (" + count + " шт., SAPISID: " + (hasSapisid ? "да" : "нет") + ")";
-        }).bounds(left + 146, ytY + 10, 48, 18).build());
+        }).bounds(left + 160, ytY + 10, 42, 18).build());
 
         addRenderableWidget(Button.builder(Component.literal("Сброс"), btn -> {
             youtubeCookiesBox.setValue("");
             saveTokens(tokens.withYoutubeCookies(""));
             statusText = "Cookies YouTube удалены";
-        }).bounds(left + 198, ytY + 10, 48, 18).build());
+        }).bounds(left + 205, ytY + 10, 41, 18).build());
 
         // Кнопка открытия капчи в браузере (под превью справа, видна только при капче)
         int qrX = left + colW + 14;
@@ -448,6 +457,41 @@ public class AuthScreen extends Screen {
                     previewCaption = "Ошибка";
                     statusText = "Ошибка VK QR: " + e.getMessage();
                 });
+            }
+        });
+    }
+
+    private void launchWebView(String mode) {
+        if (!WebViewAuthLauncher.isAvailable()) {
+            statusText = "AuthHelper.exe (WebView2) не найден — используйте браузер и вставку URL";
+            return;
+        }
+        statusText = "Открыто окно WebView2 (" + mode.toUpperCase(java.util.Locale.ROOT) + ")…";
+        Thread.ofVirtual().start(() -> {
+            try {
+                String result = WebViewAuthLauncher.runAuth(mode);
+                minecraft.execute(() -> {
+                    switch (mode) {
+                        case "vk" -> {
+                            vkHostBox.setValue(result);
+                            applyVkHost();
+                        }
+                        case "yandex" -> {
+                            yandexBox.setValue(result);
+                            applyYandex();
+                        }
+                        case "youtube" -> {
+                            String normalized = YouTubeExtractor.normalizeCookiesInput(result);
+                            int count = YouTubeExtractor.countCookiePairs(normalized);
+                            boolean hasSapisid = !YouTubeExtractor.generateSapisidHash(normalized, "https://www.youtube.com").isEmpty();
+                            saveTokens(tokens.withYoutubeCookies(normalized));
+                            youtubeCookiesBox.setValue(normalized);
+                            statusText = "Cookies YT из WebView2 сохранены (" + count + " шт., SAPISID: " + (hasSapisid ? "да" : "нет") + ")";
+                        }
+                    }
+                });
+            } catch (Exception ex) {
+                minecraft.execute(() -> statusText = "WebView2: " + ex.getMessage());
             }
         });
     }
