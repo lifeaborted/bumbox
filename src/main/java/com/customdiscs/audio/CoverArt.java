@@ -1,5 +1,8 @@
 package com.customdiscs.audio;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.*;
@@ -8,11 +11,13 @@ import java.net.http.*;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Iterator;
+import java.util.Locale;
 import javax.imageio.*;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 
 public final class CoverArt {
+    private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     public static final int SIDE = 64;
     public static final int MAX_HI_RES_SIDE = 1024;
     public static final int MAX_HI_RES_BYTES = 512 * 1024;
@@ -21,37 +26,84 @@ public final class CoverArt {
     private static final long TAG = 0x434456494E594C31L;
     private static final long HI_TAG = 0x4344434F56484931L;
     private static final HttpClient CLIENT = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(3)).build();
+        .connectTimeout(Duration.ofSeconds(5))
+        .followRedirects(HttpClient.Redirect.NORMAL)
+        .build();
+    private static final String USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     public record HiResImage(int srcSide, byte[] jpegBytes) {}
 
+    public static boolean isAllowedCoverHost(String host) {
+        if (host == null || host.isBlank()) return false;
+        String h = host.toLowerCase(Locale.ROOT);
+        return h.equals("i.ytimg.com")
+            || h.endsWith(".ytimg.com")
+            || h.endsWith(".sndcdn.com")
+            || h.endsWith(".yandex.net")
+            || h.endsWith(".userapi.com")
+            || h.equals("vk.com") || h.endsWith(".vk.com")
+            || h.equals("vk.ru") || h.endsWith(".vk.ru")
+            || h.endsWith(".vkuseraudio.net")
+            || h.endsWith(".vkuserphoto.ru")
+            || h.endsWith(".vkuserphoto.net")
+            || h.endsWith(".vkusercdn.ru")
+            || h.endsWith(".vkcdn.ru")
+            || h.endsWith(".vk-cdn.net")
+            || h.endsWith(".vk-portal.net")
+            || h.endsWith(".mycdn.me");
+    }
+
     public static byte[] attach(byte[] audio, String url) throws InterruptedException {
+        if (url == null || url.isBlank()) return audio;
         try {
-            URI uri = URI.create(url);
+            String normalized = url.trim();
+            if (normalized.startsWith("http://")) {
+                normalized = "https://" + normalized.substring("http://".length());
+            }
+            URI uri = URI.create(normalized);
             String host = uri.getHost();
-            if (!"https".equals(uri.getScheme()) || host == null ||
-                !(host.equals("i.ytimg.com") || host.endsWith(".sndcdn.com") ||
-                  host.endsWith(".yandex.net") || host.endsWith(".userapi.com") ||
-                  host.endsWith(".vk.com") || host.endsWith(".vkuseraudio.net"))) return audio;
-            var req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(4)).build();
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || !isAllowedCoverHost(host)) {
+                LOGGER.warn("CoverArt: skipped disallowed cover URL host={}", host);
+                return audio;
+            }
+            var req = HttpRequest.newBuilder(uri)
+                .timeout(Duration.ofSeconds(6))
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                .GET()
+                .build();
             var response = CLIENT.send(req, HttpResponse.BodyHandlers.ofInputStream());
             try (var in = response.body()) {
-                if (response.statusCode() != 200) return audio;
+                if (response.statusCode() != 200) {
+                    LOGGER.warn("CoverArt: HTTP {} for cover {}", response.statusCode(), uri.getHost());
+                    return audio;
+                }
                 var limit = java.util.concurrent.CompletableFuture.runAsync(() -> {
                     try { in.close(); } catch (IOException ignored) {}
-                }, java.util.concurrent.CompletableFuture.delayedExecutor(4, java.util.concurrent.TimeUnit.SECONDS));
+                }, java.util.concurrent.CompletableFuture.delayedExecutor(6, java.util.concurrent.TimeUnit.SECONDS));
                 try {
                     byte[] bytes = in.readNBytes(2 * 1024 * 1024 + 1);
-                    return bytes.length > 2 * 1024 * 1024 ? audio : embed(audio, bytes);
+                    if (bytes.length > 2 * 1024 * 1024 || bytes.length == 0) {
+                        LOGGER.warn("CoverArt: invalid image payload size {} bytes from {}", bytes.length, uri.getHost());
+                        return audio;
+                    }
+                    return embed(audio, bytes);
                 } finally { limit.cancel(false); }
             }
-        } catch (IOException | RuntimeException ignored) { return audio; }
+        } catch (IOException | RuntimeException ex) {
+            LOGGER.warn("CoverArt: failed to download/embed cover from {}: {}", url, ex.getMessage());
+            return audio;
+        }
     }
 
     static byte[] embed(byte[] audio, byte[] bytes) throws IOException {
         try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
             var readers = ImageIO.getImageReaders(input);
-            if (!readers.hasNext()) return audio;
+            if (!readers.hasNext()) {
+                LOGGER.warn("CoverArt: unsupported image format ({} bytes)", bytes.length);
+                return audio;
+            }
             var reader = readers.next();
             try {
                 reader.setInput(input);

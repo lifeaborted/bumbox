@@ -24,7 +24,7 @@ public final class TrackProviders {
     private static final String YANDEX_SALT = "XGRlBW9FXlekgbPrRHuAle";
     private static final int MAX_HLS_BYTES = 25 * 1024 * 1024;
     private static final Pattern VK_AUDIO_RE = Pattern.compile("audio(-?\\d+_\\d+(?:_[A-Za-z0-9]+)?)");
-    private static final Pattern VK_PLAYLIST_RE = Pattern.compile("playlist/(-?\\d+)_(\\d+)(?:/([A-Za-z0-9]+))?|playlist(-?\\d+)_(\\d+)(?:_([A-Za-z0-9]+))?");
+    private static final Pattern VK_PLAYLIST_RE = Pattern.compile("(?:playlist|album)/(-?\\d+)_(\\d+)(?:[_/]([A-Za-z0-9]+))?|playlist(-?\\d+)_(\\d+)(?:_([A-Za-z0-9]+))?");
     private static final Pattern YANDEX_USER_PLAYLIST_RE = Pattern.compile("users/([^/?#]+)/playlists/(\\d+)");
     private static final Pattern YT_PLAYLIST_RE = Pattern.compile("[?&]list=([A-Za-z0-9_-]+)");
     private static final Pattern YT_VIDEO_ID_JSON_RE = Pattern.compile("\"videoId\":\"([A-Za-z0-9_-]{11})\"");
@@ -451,11 +451,27 @@ public final class TrackProviders {
     }
 
     private static String pickVkArtwork(JsonObject item) {
-        for (String key : new String[]{"photo_1200", "photo_600", "photo_300", "photo_135", "photo_68"}) {
+        String[] keys = {"photo_1200", "photo_600", "photo_300", "photo_135", "photo_68"};
+        for (String key : keys) {
             String v = image(item, "album", "thumb", key);
-            if (!v.isEmpty()) return v;
+            if (!v.isEmpty()) return normalizeHttps(v);
+        }
+        for (String key : keys) {
+            String v = image(item, "thumb", key);
+            if (!v.isEmpty()) return normalizeHttps(v);
+        }
+        for (String key : keys) {
+            String v = image(item, "photo", key);
+            if (!v.isEmpty()) return normalizeHttps(v);
         }
         return "";
+    }
+
+    private static String normalizeHttps(String url) {
+        if (url != null && url.startsWith("http://")) {
+            return "https://" + url.substring("http://".length());
+        }
+        return url == null ? "" : url;
     }
 
     /** Универсальный загрузчик HLS: мастер-плейлисты, #EXT-X-MAP (fMP4), #EXT-X-MEDIA-SEQUENCE, AES-128-CBC + IV */

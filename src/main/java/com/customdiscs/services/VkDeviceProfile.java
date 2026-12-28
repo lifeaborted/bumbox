@@ -15,7 +15,7 @@ public final class VkDeviceProfile {
     public static final String API_BASE = "https://api.vk.ru";
     public static final String CLIENT_ID = "2274003";
     public static final String CLIENT_SECRET = "hHbZxrka2uZ6jB1inYsH";
-    public static final String VK_ADMIN_CLIENT_ID = "6121396";
+    public static final String VK_HOST_CLIENT_ID = "6287487";
     public static final String VK_HOST_URL = "https://vkhost.github.io/";
 
     public static final String API_VERSION_AUTH = "5.272";

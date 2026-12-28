@@ -12,3 +12,4 @@ extension/
 *.sh
 *.ps1
 *.zip
+logs/

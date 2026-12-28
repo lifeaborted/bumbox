@@ -18,30 +18,56 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.FormattedCharSequence;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.imageio.ImageIO;
 
 public class AuthScreen extends Screen {
     private static final int QR_SIZE = 96;
+    private static final HttpClient CAPTCHA_HTTP = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(5))
+        .followRedirects(HttpClient.Redirect.NORMAL)
+        .build();
+
+    private enum VkStep { IDLE, PASSWORD, CODE, CAPTCHA }
 
     private final Screen parent;
     private TokenStore tokens;
 
+    private EditBox vkLoginBox;
+    private EditBox vkPassBox;
+    private EditBox vkCodeBox;
     private EditBox vkHostBox;
     private EditBox yandexBox;
     private EditBox youtubeCookiesBox;
 
+    private Button vkLoginBtn;
     private Button vkQrBtn;
     private Button vkHostApplyBtn;
     private Button yandexApplyBtn;
+    private Button openCaptchaBtn;
+
+    private VkAuthClient.LoginSession loginSession;
+    private VkStep vkStep = VkStep.IDLE;
+    private String captchaRedirectUri = "";
 
     private final AtomicInteger qrGeneration = new AtomicInteger(0);
-    private ResourceLocation qrTextureId;
-    private String qrStatus = "";
+    private ResourceLocation previewTextureId;
+    private String previewCaption = "";
+    private String previewLabel = "QR VK";
     private String statusText = "Токены хранятся локально в config/customdiscs_secrets.json";
 
     public AuthScreen(Screen parent) {
@@ -52,78 +78,275 @@ public class AuthScreen extends Screen {
 
     @Override
     protected void init() {
-        int left = width / 2 - 155;
-        int colW = 200;
+        int left = width / 2 - 186;
+        int colW = 246;
+        int vkY = 24;
 
-        // --- VK ---
-        int vkY = 30;
-        vkQrBtn = addRenderableWidget(Button.builder(Component.literal("QR-код (Android)"), btn -> startVkQr())
-            .bounds(left, vkY + 12, 98, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("VKHost"), btn ->
-            Util.getPlatform().openUri(VkDeviceProfile.VK_HOST_URL))
-            .bounds(left + 102, vkY + 12, 50, 18).build());
+        // --- VK: Логин + пароль + 2FA/капча ---
+        vkLoginBox = new EditBox(font, left, vkY + 11, 121, 16, Component.literal("VK login"));
+        vkLoginBox.setMaxLength(128);
+        vkLoginBox.setHint(Component.literal("Телефон или email"));
+        addRenderableWidget(vkLoginBox);
+
+        vkPassBox = new EditBox(font, left + 125, vkY + 11, 121, 16, Component.literal("VK password"));
+        vkPassBox.setMaxLength(128);
+        vkPassBox.setHint(Component.literal("Пароль (необяз.)"));
+        vkPassBox.setFormatter((s, pos) -> FormattedCharSequence.forward("*".repeat(s.length()), Style.EMPTY));
+        addRenderableWidget(vkPassBox);
+
+        vkCodeBox = new EditBox(font, left, vkY + 31, 100, 16, Component.literal("2FA/Captcha"));
+        vkCodeBox.setMaxLength(64);
+        vkCodeBox.setHint(Component.literal("Код 2FA / капча"));
+        addRenderableWidget(vkCodeBox);
+
+        vkLoginBtn = addRenderableWidget(Button.builder(Component.literal("Войти"), btn -> submitVkLogin())
+            .bounds(left + 104, vkY + 30, 56, 18).build());
+
+        vkQrBtn = addRenderableWidget(Button.builder(Component.literal("QR"), btn -> startVkQr())
+            .bounds(left + 163, vkY + 30, 38, 18).build());
+
         addRenderableWidget(Button.builder(Component.literal("Выйти"), btn -> {
             stopQrPolling();
+            resetVkLoginState();
             saveTokens(tokens.withVk("", "", "", tokens.vkDeviceId(), "", "", 0L));
             statusText = "Токен VK удалён";
-        }).bounds(left + 156, vkY + 12, 44, 18).build());
+        }).bounds(left + 204, vkY + 30, 42, 18).build());
 
-        vkHostBox = new EditBox(font, left, vkY + 34, 146, 16, Component.literal("VKHost URL"));
+        // --- VK: VKHost (vk.com, ID 6287487) ---
+        addRenderableWidget(Button.builder(Component.literal("VKHost"), btn ->
+            Util.getPlatform().openUri(VkDeviceProfile.VK_HOST_URL))
+            .bounds(left, vkY + 51, 46, 18).build());
+
+        vkHostBox = new EditBox(font, left + 50, vkY + 52, 152, 16, Component.literal("VKHost URL"));
         vkHostBox.setMaxLength(1024);
-        vkHostBox.setHint(Component.literal("URL с vkhost (VK Admin 6121396)"));
+        vkHostBox.setHint(Component.literal("URL vkhost (vk.com, ID 6287487)"));
         addRenderableWidget(vkHostBox);
 
-        vkHostApplyBtn = addRenderableWidget(Button.builder(Component.literal("Применить"), btn -> applyVkHost())
-            .bounds(left + 150, vkY + 33, 50, 18).build());
+        vkHostApplyBtn = addRenderableWidget(Button.builder(Component.literal("OK"), btn -> applyVkHost())
+            .bounds(left + 206, vkY + 51, 40, 18).build());
 
         // --- Yandex ---
-        int yaY = vkY + 62;
+        int yaY = vkY + 78;
         addRenderableWidget(Button.builder(Component.literal("Открыть Яндекс"), btn ->
             Util.getPlatform().openUri(YandexAuthHelper.AUTHORIZE_URL))
-            .bounds(left, yaY + 12, 130, 18).build());
+            .bounds(left, yaY + 11, 146, 18).build());
         addRenderableWidget(Button.builder(Component.literal("Выйти"), btn -> {
             saveTokens(tokens.withYandex("", ""));
             statusText = "Токен Яндекса удалён";
-        }).bounds(left + 134, yaY + 12, 66, 18).build());
+        }).bounds(left + 150, yaY + 11, 96, 18).build());
 
-        yandexBox = new EditBox(font, left, yaY + 34, 146, 16, Component.literal("Yandex URL"));
+        yandexBox = new EditBox(font, left, yaY + 33, 202, 16, Component.literal("Yandex URL"));
         yandexBox.setMaxLength(1024);
         yandexBox.setHint(Component.literal("URL после входа или токен"));
         addRenderableWidget(yandexBox);
 
-        yandexApplyBtn = addRenderableWidget(Button.builder(Component.literal("Применить"), btn -> applyYandex())
-            .bounds(left + 150, yaY + 33, 50, 18).build());
+        yandexApplyBtn = addRenderableWidget(Button.builder(Component.literal("OK"), btn -> applyYandex())
+            .bounds(left + 206, yaY + 32, 40, 18).build());
 
         // --- YouTube cookies (optional) ---
-        int ytY = yaY + 62;
-        youtubeCookiesBox = new EditBox(font, left, ytY + 12, colW, 16, Component.literal("YouTube cookies"));
+        int ytY = yaY + 56;
+        youtubeCookiesBox = new EditBox(font, left, ytY + 11, 142, 16, Component.literal("YouTube cookies"));
         youtubeCookiesBox.setMaxLength(8192);
-        youtubeCookiesBox.setHint(Component.literal("Cookie (необязательно, для 18+)"));
+        youtubeCookiesBox.setHint(Component.literal("Cookies YT (необяз., 18+)"));
         if (tokens.hasYoutubeCookies()) {
             youtubeCookiesBox.setValue(tokens.youtubeCookies());
         }
         addRenderableWidget(youtubeCookiesBox);
 
-        addRenderableWidget(Button.builder(Component.literal("Сохранить YT"), btn -> {
+        addRenderableWidget(Button.builder(Component.literal("Сохр."), btn -> {
             String cookies = youtubeCookiesBox.getValue().trim();
             saveTokens(tokens.withYoutubeCookies(cookies));
             statusText = cookies.isEmpty() ? "Cookies YouTube очищены" : "Cookies YouTube сохранены";
-        }).bounds(left, ytY + 32, 98, 18).build());
+        }).bounds(left + 146, ytY + 10, 48, 18).build());
 
-        addRenderableWidget(Button.builder(Component.literal("Сбросить YT"), btn -> {
+        addRenderableWidget(Button.builder(Component.literal("Сброс"), btn -> {
             youtubeCookiesBox.setValue("");
             saveTokens(tokens.withYoutubeCookies(""));
             statusText = "Cookies YouTube удалены";
-        }).bounds(left + 102, ytY + 32, 98, 18).build());
+        }).bounds(left + 198, ytY + 10, 48, 18).build());
+
+        // Кнопка открытия капчи в браузере (под превью справа, видна только при капче)
+        int qrX = left + colW + 14;
+        int qrY = 38;
+        openCaptchaBtn = addRenderableWidget(Button.builder(Component.literal("Открыть капчу"), btn -> {
+            if (!captchaRedirectUri.isEmpty()) Util.getPlatform().openUri(captchaRedirectUri);
+        }).bounds(qrX - 4, qrY + QR_SIZE + 22, QR_SIZE + 8, 18).build());
+        openCaptchaBtn.visible = !captchaRedirectUri.isEmpty();
 
         addRenderableWidget(Button.builder(Component.literal("Готово"), btn -> onClose())
-            .bounds(width / 2 - 50, height - 26, 100, 20).build());
+            .bounds(width / 2 - 50, height - 24, 100, 18).build());
+    }
+
+    private void resetVkLoginState() {
+        loginSession = null;
+        vkStep = VkStep.IDLE;
+        captchaRedirectUri = "";
+        if (openCaptchaBtn != null) openCaptchaBtn.visible = false;
+        if (vkLoginBtn != null) {
+            vkLoginBtn.active = true;
+            vkLoginBtn.setMessage(Component.literal("Войти"));
+        }
+        if (vkCodeBox != null) vkCodeBox.setValue("");
+        previewLabel = "QR VK";
+        previewCaption = "";
+        releasePreviewTexture();
+    }
+
+    private void submitVkLogin() {
+        stopQrPolling();
+        String deviceId = tokens.ensureVkDeviceId();
+        if (tokens.vkDeviceId().isBlank()) {
+            saveTokens(tokens.withVkDeviceId(deviceId));
+        }
+
+        if (vkStep == VkStep.IDLE || loginSession == null) {
+            String login = vkLoginBox.getValue().trim();
+            String pass = vkPassBox.getValue();
+            if (login.isEmpty()) {
+                statusText = "Введите телефон или email VK";
+                return;
+            }
+            loginSession = new VkAuthClient.LoginSession(deviceId, tokens.vkTrustedHash());
+            vkLoginBtn.active = false;
+            statusText = "Проверка учётной записи VK...";
+            final VkAuthClient.LoginSession sess = loginSession;
+            Thread.ofVirtual().start(() -> handleVkLoginResult(sess, VkAuthClient.startLogin(sess, login, pass)));
+            return;
+        }
+
+        final VkAuthClient.LoginSession sess = loginSession;
+        vkLoginBtn.active = false;
+        switch (vkStep) {
+            case PASSWORD -> {
+                String pass = vkPassBox.getValue();
+                if (pass.isEmpty()) {
+                    vkLoginBtn.active = true;
+                    statusText = "Введите пароль VK";
+                    return;
+                }
+                statusText = "Отправка пароля VK...";
+                Thread.ofVirtual().start(() -> handleVkLoginResult(sess, VkAuthClient.submitPassword(sess, pass)));
+            }
+            case CODE -> {
+                String code = vkCodeBox.getValue().trim();
+                if (code.isEmpty()) {
+                    vkLoginBtn.active = true;
+                    statusText = "Введите код подтверждения (2FA / SMS / push)";
+                    return;
+                }
+                statusText = "Проверка кода VK...";
+                Thread.ofVirtual().start(() -> handleVkLoginResult(sess, VkAuthClient.submitCode(sess, code)));
+            }
+            case CAPTCHA -> {
+                String key = vkCodeBox.getValue().trim();
+                if (key.isEmpty()) {
+                    vkLoginBtn.active = true;
+                    statusText = "Введите текст с картинки капчи";
+                    return;
+                }
+                statusText = "Отправка капчи...";
+                Thread.ofVirtual().start(() -> handleVkLoginResult(sess, VkAuthClient.submitCaptcha(sess, key)));
+            }
+            case IDLE -> {}
+        }
+    }
+
+    private void handleVkLoginResult(VkAuthClient.LoginSession sess, VkAuthClient.LoginResult result) {
+        minecraft.execute(() -> {
+            if (sess != loginSession) return;
+            vkLoginBtn.active = true;
+            switch (result) {
+                case VkAuthClient.LoginResult.PasswordRequired p -> {
+                    vkStep = VkStep.PASSWORD;
+                    vkLoginBtn.setMessage(Component.literal("Далее"));
+                    captchaRedirectUri = "";
+                    openCaptchaBtn.visible = false;
+                    statusText = "Введите пароль VK и нажмите «Далее»";
+                }
+                case VkAuthClient.LoginResult.CodeRequired c -> {
+                    vkStep = VkStep.CODE;
+                    vkCodeBox.setValue("");
+                    vkLoginBtn.setMessage(Component.literal("Отпр."));
+                    captchaRedirectUri = "";
+                    openCaptchaBtn.visible = false;
+                    String hint = c.phoneMask().isEmpty() ? c.verificationMethod() : c.phoneMask();
+                    statusText = "Требуется код подтверждения (" + hint + ") — введите в поле 2FA";
+                }
+                case VkAuthClient.LoginResult.CaptchaRequired cap -> {
+                    vkStep = VkStep.CAPTCHA;
+                    vkCodeBox.setValue("");
+                    vkLoginBtn.setMessage(Component.literal("Отпр."));
+                    captchaRedirectUri = cap.redirectUri();
+                    openCaptchaBtn.visible = !captchaRedirectUri.isEmpty();
+                    previewLabel = "Капча VK";
+                    previewCaption = "Введите текст с фото";
+                    statusText = "VK запросил капчу — введите её в поле 2FA/капча";
+                    if (!cap.captchaImg().isEmpty()) {
+                        loadCaptchaPreview(cap.captchaImg(), sess);
+                    }
+                }
+                case VkAuthClient.LoginResult.Success ok -> {
+                    var b = ok.bundle();
+                    vkPassBox.setValue("");
+                    resetVkLoginState();
+                    saveTokens(tokens.withVk(
+                        b.accessToken(), b.secret(), b.userId(),
+                        sess.deviceId, b.trustedHash(), "native", b.expiresAt()
+                    ));
+                    statusText = b.secret().isEmpty()
+                        ? "VK подключён (ID " + b.userId() + ")"
+                        : "VK подключён с автопродлением (ID " + b.userId() + ")";
+                }
+                case VkAuthClient.LoginResult.Error err -> {
+                    resetVkLoginState();
+                    statusText = err.message();
+                }
+            }
+        });
+    }
+
+    private void loadCaptchaPreview(String imgUrl, VkAuthClient.LoginSession sess) {
+        Thread.ofVirtual().start(() -> {
+            try {
+                HttpRequest req = HttpRequest.newBuilder(URI.create(imgUrl))
+                    .timeout(Duration.ofSeconds(6))
+                    .header("User-Agent", VkDeviceProfile.UA_AUTH)
+                    .GET()
+                    .build();
+                HttpResponse<byte[]> resp = CAPTCHA_HTTP.send(req, HttpResponse.BodyHandlers.ofByteArray());
+                if (resp.statusCode() != 200) return;
+                BufferedImage src = ImageIO.read(new ByteArrayInputStream(resp.body()));
+                if (src == null) return;
+                NativeImage img = new NativeImage(QR_SIZE, QR_SIZE, false);
+                for (int y = 0; y < QR_SIZE; y++) {
+                    int sy = Math.min(src.getHeight() - 1, y * src.getHeight() / QR_SIZE);
+                    for (int x = 0; x < QR_SIZE; x++) {
+                        int sx = Math.min(src.getWidth() - 1, x * src.getWidth() / QR_SIZE);
+                        int rgb = src.getRGB(sx, sy);
+                        int r = (rgb >> 16) & 0xFF;
+                        int g = (rgb >> 8) & 0xFF;
+                        int b = rgb & 0xFF;
+                        img.setPixelRGBA(x, y, 0xFF000000 | (b << 16) | (g << 8) | r);
+                    }
+                }
+                minecraft.execute(() -> {
+                    if (sess != loginSession || vkStep != VkStep.CAPTCHA) {
+                        img.close();
+                        return;
+                    }
+                    releasePreviewTexture();
+                    previewTextureId = minecraft.getTextureManager().register("customdiscs_vk_captcha", new DynamicTexture(img));
+                });
+            } catch (Exception ignored) {}
+        });
     }
 
     private void startVkQr() {
+        resetVkLoginState();
         int gen = qrGeneration.incrementAndGet();
         vkQrBtn.active = false;
-        qrStatus = "Запрос QR...";
+        previewLabel = "QR VK";
+        previewCaption = "Запрос QR...";
         statusText = "Подключение к VK (Android client_id 2274003)...";
 
         String deviceId = tokens.ensureVkDeviceId();
@@ -140,10 +363,10 @@ public class AuthScreen extends Screen {
                         qrImg.close();
                         return;
                     }
-                    releaseQrTexture();
-                    qrTextureId = minecraft.getTextureManager().register("customdiscs_vk_qr", new DynamicTexture(qrImg));
+                    releasePreviewTexture();
+                    previewTextureId = minecraft.getTextureManager().register("customdiscs_vk_qr", new DynamicTexture(qrImg));
                     vkQrBtn.active = true;
-                    qrStatus = "Сканируйте камерой VK";
+                    previewCaption = "Сканируйте в VK";
                     statusText = "Отсканируйте QR в приложении VK на телефоне";
                 });
 
@@ -156,8 +379,8 @@ public class AuthScreen extends Screen {
                         case VkAuthClient.QrPollResult.Pending p -> {}
                         case VkAuthClient.QrPollResult.Scanned s -> minecraft.execute(() -> {
                             if (gen != qrGeneration.get()) return;
-                            qrStatus = "Подтвердите на телефоне";
-                            statusText = "QR отсканирован — подтвердите вход в VK";
+                            previewCaption = "Подтвердите в VK";
+                            statusText = "QR отсканирован — подтвердите вход на телефоне";
                         });
                         case VkAuthClient.QrPollResult.Success ok -> {
                             var b = ok.bundle();
@@ -168,7 +391,7 @@ public class AuthScreen extends Screen {
                                     b.accessToken(), b.secret(), b.userId(),
                                     deviceId, b.trustedHash(), "qr", b.expiresAt()
                                 ));
-                                qrStatus = "Успешно!";
+                                previewCaption = "Успешно!";
                                 statusText = b.secret().isEmpty()
                                     ? "VK подключён (ID " + b.userId() + ")"
                                     : "VK подключён с автопродлением (ID " + b.userId() + ")";
@@ -179,7 +402,7 @@ public class AuthScreen extends Screen {
                             minecraft.execute(() -> {
                                 if (gen != qrGeneration.get()) return;
                                 stopQrPolling();
-                                qrStatus = "Истёк";
+                                previewCaption = "Истёк";
                                 statusText = ex.reason();
                             });
                             return;
@@ -187,7 +410,8 @@ public class AuthScreen extends Screen {
                         case VkAuthClient.QrPollResult.Error err -> {
                             minecraft.execute(() -> {
                                 if (gen != qrGeneration.get()) return;
-                                qrStatus = "Ошибка";
+                                stopQrPolling();
+                                previewCaption = "Ошибка";
                                 statusText = "VK QR: " + err.message();
                             });
                             return;
@@ -197,7 +421,7 @@ public class AuthScreen extends Screen {
                 if (gen == qrGeneration.get()) {
                     minecraft.execute(() -> {
                         stopQrPolling();
-                        qrStatus = "Истёк";
+                        previewCaption = "Истёк";
                         statusText = "Время действия QR-кода истекло";
                     });
                 }
@@ -205,7 +429,7 @@ public class AuthScreen extends Screen {
                 minecraft.execute(() -> {
                     if (gen != qrGeneration.get()) return;
                     vkQrBtn.active = true;
-                    qrStatus = "Ошибка";
+                    previewCaption = "Ошибка";
                     statusText = "Ошибка VK QR: " + e.getMessage();
                 });
             }
@@ -290,14 +514,16 @@ public class AuthScreen extends Screen {
 
     private void stopQrPolling() {
         qrGeneration.incrementAndGet();
-        releaseQrTexture();
+        if (vkStep != VkStep.CAPTCHA) {
+            releasePreviewTexture();
+        }
         if (vkQrBtn != null) vkQrBtn.active = true;
     }
 
-    private void releaseQrTexture() {
-        if (qrTextureId != null) {
-            minecraft.getTextureManager().release(qrTextureId);
-            qrTextureId = null;
+    private void releasePreviewTexture() {
+        if (previewTextureId != null) {
+            minecraft.getTextureManager().release(previewTextureId);
+            previewTextureId = null;
         }
     }
 
@@ -314,11 +540,11 @@ public class AuthScreen extends Screen {
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
 
-        int left = width / 2 - 155;
-        int qrX = left + 214;
-        int qrY = 44;
+        int left = width / 2 - 186;
+        int qrX = left + 260;
+        int qrY = 38;
 
-        g.drawCenteredString(font, title, width / 2, 12, 0xFFFFFF);
+        g.drawCenteredString(font, title, width / 2, 8, 0xFFFFFF);
 
         String vkState;
         int vkColor;
@@ -339,46 +565,48 @@ public class AuthScreen extends Screen {
             vkState = "не выполнен";
             vkColor = 0xCCCCCC;
         }
-        g.drawString(font, "VK Музыка (" + vkState + ")", left, 30, vkColor, false);
+        g.drawString(font, "VK Музыка (" + vkState + ")", left, 24, vkColor, false);
 
         String yaState = tokens.hasYandex()
             ? (tokens.yandexUserId().isEmpty() ? "подключён" : "UID " + tokens.yandexUserId())
             : "не выполнен";
-        g.drawString(font, "Яндекс Музыка (" + yaState + ")", left, 92,
+        g.drawString(font, "Яндекс Музыка (" + yaState + ")", left, 102,
             tokens.hasYandex() ? 0x55FF55 : 0xCCCCCC, false);
 
         String ytState = tokens.hasYoutubeCookies() ? "cookies заданы" : "гость (VisionOS)";
-        g.drawString(font, "YouTube (" + ytState + ")", left, 154,
+        g.drawString(font, "YouTube (" + ytState + ")", left, 158,
             tokens.hasYoutubeCookies() ? 0x55FF55 : 0xCCCCCC, false);
 
-        // Панель QR-кода справа
+        // Панель QR-кода / капчи справа
         g.fill(qrX - 4, qrY - 4, qrX + QR_SIZE + 4, qrY + QR_SIZE + 20, 0xAA101824);
         g.renderOutline(qrX - 4, qrY - 4, QR_SIZE + 8, QR_SIZE + 24, 0xFF3E566E);
-        if (qrTextureId != null) {
-            g.blit(qrTextureId, qrX, qrY, QR_SIZE, QR_SIZE, 0, 0, QR_SIZE, QR_SIZE, QR_SIZE, QR_SIZE);
+        if (previewTextureId != null) {
+            g.blit(previewTextureId, qrX, qrY, QR_SIZE, QR_SIZE, 0, 0, QR_SIZE, QR_SIZE, QR_SIZE, QR_SIZE);
         } else {
-            g.drawCenteredString(font, "QR VK", qrX + QR_SIZE / 2, qrY + QR_SIZE / 2 - 4, 0xFF8CA6BA);
+            g.drawCenteredString(font, previewLabel, qrX + QR_SIZE / 2, qrY + QR_SIZE / 2 - 4, 0xFF8CA6BA);
         }
-        if (!qrStatus.isEmpty()) {
-            String clippedQr = font.width(qrStatus) > QR_SIZE + 2
-                ? font.plainSubstrByWidth(qrStatus, QR_SIZE - 4) + "…" : qrStatus;
-            g.drawCenteredString(font, clippedQr, qrX + QR_SIZE / 2, qrY + QR_SIZE + 6, 0xFFFFDD88);
+        if (!previewCaption.isEmpty()) {
+            String clippedCap = font.width(previewCaption) > QR_SIZE + 2
+                ? font.plainSubstrByWidth(previewCaption, QR_SIZE - 4) + "…" : previewCaption;
+            g.drawCenteredString(font, clippedCap, qrX + QR_SIZE / 2, qrY + QR_SIZE + 6, 0xFFFFDD88);
         }
 
         String clipped = font.width(statusText) > width - 20
             ? font.plainSubstrByWidth(statusText, width - 28) + "…" : statusText;
-        g.drawCenteredString(font, clipped, width / 2, height - 42, 0xFFFFAA);
+        g.drawCenteredString(font, clipped, width / 2, height - 38, 0xFFFFAA);
     }
 
     @Override
     public void removed() {
         stopQrPolling();
+        releasePreviewTexture();
         super.removed();
     }
 
     @Override
     public void onClose() {
         stopQrPolling();
+        releasePreviewTexture();
         minecraft.setScreen(parent);
     }
 }

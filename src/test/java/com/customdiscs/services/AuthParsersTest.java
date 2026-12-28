@@ -97,7 +97,23 @@ class AuthParsersTest {
         assertFalse(TrackProviders.isPlaylistUrl("https://music.yandex.ru/track/123456"));
 
         assertTrue(TrackProviders.isPlaylistUrl("https://vk.com/music/playlist/-12345_67890_abc123"));
+        assertTrue(TrackProviders.isPlaylistUrl("https://vk.ru/music/album/-2000301355_11301355_fdf833eba4002ae47d"));
         assertTrue(TrackProviders.isPlaylistUrl("https://vk.ru/audio?z=audio_playlist123_456"));
         assertFalse(TrackProviders.isPlaylistUrl("https://vk.com/audio12345_67890"));
+    }
+
+    @Test
+    void normalizesVkLoginAndValidatesCoverHosts() {
+        assertEquals("+79991234567", VkAuthClient.normalizeLogin("+7 (999) 123-45-67"));
+        assertEquals("89991234567", VkAuthClient.normalizeLogin("8-999-123 45 67"));
+        assertEquals("user@example.com", VkAuthClient.normalizeLogin(" user@example.com "));
+
+        assertTrue(com.customdiscs.audio.CoverArt.isAllowedCoverHost("sun9-42.vkuserphoto.ru"));
+        assertTrue(com.customdiscs.audio.CoverArt.isAllowedCoverHost("pp.userapi.com"));
+        assertTrue(com.customdiscs.audio.CoverArt.isAllowedCoverHost("i.mycdn.me"));
+        assertTrue(com.customdiscs.audio.CoverArt.isAllowedCoverHost("i1.sndcdn.com"));
+        assertTrue(com.customdiscs.audio.CoverArt.isAllowedCoverHost("i.ytimg.com"));
+        assertFalse(com.customdiscs.audio.CoverArt.isAllowedCoverHost("evil.example.com"));
+        assertEquals("6287487", VkDeviceProfile.VK_HOST_CLIENT_ID);
     }
 }
