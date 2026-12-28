@@ -91,6 +91,10 @@ public final class BoomboxItem extends Item {
                 data.source().toUpperCase(java.util.Locale.ROOT), minutes, seconds))
                 .withStyle(ChatFormatting.DARK_GRAY));
         }
+        if (Boolean.TRUE.equals(stack.get(CustomDiscsMod.HAS_ANTENNA))) {
+            lines.add(Component.translatable("tooltip.customdiscs.antenna.badge")
+                .withStyle(ChatFormatting.GOLD));
+        }
         lines.add(Component.translatable("tooltip.customdiscs.boombox")
             .withStyle(ChatFormatting.AQUA));
     }

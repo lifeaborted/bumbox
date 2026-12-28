@@ -11,6 +11,7 @@ import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.data.ModConfig;
 import com.customdiscs.item.AlbumCoverItem;
+import com.customdiscs.item.AntennaUpgradeRecipe;
 import com.customdiscs.item.BoomboxItem;
 import com.customdiscs.item.PosterRecipe;
 import com.customdiscs.item.RecordedDiscItem;
@@ -25,7 +26,9 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.fabricmc.fabric.api.screenhandler.v1.ExtendedScreenHandlerType;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Registry;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -107,6 +110,24 @@ public class CustomDiscsMod implements ModInitializer {
         new RecordedDiscItem(new Item.Properties())
     );
 
+    public static final DataComponentType<Boolean> HAS_ANTENNA = Registry.register(
+        BuiltInRegistries.DATA_COMPONENT_TYPE, id("has_antenna"),
+        DataComponentType.<Boolean>builder()
+            .persistent(Codec.BOOL)
+            .networkSynchronized(ByteBufCodecs.BOOL)
+            .build()
+    );
+
+    public static final Item RADIO_ANTENNA = Registry.register(
+        BuiltInRegistries.ITEM, id("radio_antenna"),
+        new Item(new Item.Properties().stacksTo(16))
+    );
+
+    public static final SimpleCraftingRecipeSerializer<AntennaUpgradeRecipe> ANTENNA_UPGRADE_RECIPE = Registry.register(
+        BuiltInRegistries.RECIPE_SERIALIZER, id("antenna_upgrade"),
+        new SimpleCraftingRecipeSerializer<>(AntennaUpgradeRecipe::new)
+    );
+
     public static final Item BOOMBOX = Registry.register(
         BuiltInRegistries.ITEM, id("boombox"),
         new BoomboxItem(new Item.Properties())
@@ -177,7 +198,17 @@ public class CustomDiscsMod implements ModInitializer {
 
     public static final Item RECORD_PLAYER_ITEM = Registry.register(
         BuiltInRegistries.ITEM, id("record_player"),
-        new BlockItem(RECORD_PLAYER_BLOCK, new Item.Properties())
+        new BlockItem(RECORD_PLAYER_BLOCK, new Item.Properties()) {
+            @Override
+            public void appendHoverText(ItemStack stack, TooltipContext ctx, List<Component> lines,
+                                        net.minecraft.world.item.TooltipFlag flag) {
+                super.appendHoverText(stack, ctx, lines, flag);
+                if (Boolean.TRUE.equals(stack.get(HAS_ANTENNA))) {
+                    lines.add(Component.translatable("tooltip.customdiscs.antenna.badge")
+                        .withStyle(net.minecraft.ChatFormatting.GOLD));
+                }
+            }
+        }
     );
 
     public static final BlockEntityType<RecordPlayerBlockEntity> RECORD_PLAYER_BLOCK_ENTITY = Registry.register(
@@ -187,7 +218,7 @@ public class CustomDiscsMod implements ModInitializer {
 
     public static final MenuType<RecordPlayerMenu> RECORD_PLAYER_MENU = Registry.register(
         BuiltInRegistries.MENU, id("record_player"),
-        new MenuType<>(RecordPlayerMenu::new, FeatureFlags.VANILLA_SET)
+        new ExtendedScreenHandlerType<>(RecordPlayerMenu::new, BlockPos.STREAM_CODEC)
     );
 
     public static ResourceLocation id(String path) {
@@ -204,6 +235,7 @@ public class CustomDiscsMod implements ModInitializer {
             e.accept(BLANK_DISC);
             e.accept(BOOMBOX);
             e.accept(RECORD_PLAYER_ITEM);
+            e.accept(RADIO_ANTENNA);
         });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, env) ->
@@ -314,6 +346,16 @@ public class CustomDiscsMod implements ModInitializer {
                 byte[] bytes = DiscCacheManager.serverCache().readAllBytes(payload.sha256());
                 if (bytes != null) {
                     DiscNetworking.enqueueFile(ctx.player(), payload.sha256(), bytes);
+                }
+            })
+        );
+
+        ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.RecordPlayerControlC2S.TYPE, (payload, ctx) ->
+            ctx.server().execute(() -> {
+                var player = ctx.player();
+                if (player.level().getBlockEntity(payload.pos()) instanceof RecordPlayerBlockEntity be
+                    && player.blockPosition().closerThan(payload.pos(), 16.0)) {
+                    be.handleControl(payload.action());
                 }
             })
         );

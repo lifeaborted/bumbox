@@ -17,6 +17,7 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.Slot;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,6 +51,7 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
 
         urlBox = new EditBox(font, x + 34, y + 20, 166, 16, Component.literal("URL"));
         urlBox.setMaxLength(512);
+        urlBox.setHint(Component.literal("Ссылка на трек или плейлист"));
         addRenderableWidget(urlBox);
 
         overwriteButton = Button.builder(
@@ -232,28 +234,14 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
 
     @Override
     protected void renderBg(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
-        g.fill(leftPos, topPos, leftPos + imageWidth, topPos + imageHeight, 0xFFC6C6C6);
-        g.renderOutline(leftPos, topPos, imageWidth, imageHeight, 0xFF373737);
-        // Слот под пластинку
-        g.fill(leftPos + 8, topPos + 19, leftPos + 26, topPos + 37, 0xFF8B8B8B);
-        // Слот под бумагу для обложки
-        g.fill(leftPos + 8, topPos + 41, leftPos + 26, topPos + 59, 0xFF8B8B8B);
-        // Полоска прогресса
-        int barX = leftPos + 8, barY = topPos + 81, barW = 192;
-        g.fill(barX, barY, barX + barW, barY + 5, 0xFF555555);
-        g.fill(barX, barY, barX + (int) (barW * progress), barY + 5, 0xFF47B881);
-        // Сетка инвентаря игрока и хотбара
-        for (int r = 0; r < 3; r++) {
-            for (int c = 0; c < 9; c++) {
-                int sx = leftPos + DiscRecorderMenu.INV_X - 1 + c * 18;
-                int sy = topPos + DiscRecorderMenu.INV_Y - 1 + r * 18;
-                g.fill(sx, sy, sx + 18, sy + 18, 0xFF8B8B8B);
-            }
-        }
-        for (int c = 0; c < 9; c++) {
-            int sx = leftPos + DiscRecorderMenu.INV_X - 1 + c * 18;
-            int sy = topPos + DiscRecorderMenu.HOTBAR_Y - 1;
-            g.fill(sx, sy, sx + 18, sy + 18, 0xFF8B8B8B);
+        ModUiTheme.drawPanel(g, leftPos, topPos, imageWidth, imageHeight);
+        ModUiTheme.drawHeaderAccent(g, leftPos + 6, topPos + 5, 9, ModUiTheme.ACCENT);
+        ModUiTheme.drawWell(g, leftPos + 6, topPos + 16, imageWidth - 12, 81);
+        ModUiTheme.drawBar(g, leftPos + 8, topPos + 81, 192, 5, progress);
+
+        // Все слоты (диск, бумага, инвентарь, хотбар) в едином утопленном стиле с чёткими границами
+        for (Slot slot : menu.slots) {
+            ModUiTheme.drawSlot(g, leftPos + slot.x, topPos + slot.y);
         }
     }
 
@@ -284,17 +272,18 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
 
     @Override
     protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
-        g.drawString(font, title, 8, 6, 0x404040, false);
+        g.drawString(font, title, 12, 6, ModUiTheme.TEXT, false);
         int trackCount = menu.discTrackCount();
         if (trackCount > 1) {
             String badge = trackCount + "/" + CustomDiscsMod.MAX_DISC_PLAYLIST_SIZE;
-            g.drawString(font, badge, imageWidth - 8 - font.width(badge), 6, 0x2060A0, false);
+            g.drawString(font, badge, imageWidth - 8 - font.width(badge), 6, ModUiTheme.BRASS, false);
         }
-        int color = statusText.startsWith("Ошибка") ? 0xAA0000 : 0x404040;
+        int color = statusText.startsWith("Ошибка") ? ModUiTheme.LIVE
+            : statusText.startsWith("Готово") ? ModUiTheme.ACCENT : ModUiTheme.MUTED;
         String clipped = font.width(statusText) > 192
-            ? font.plainSubstrByWidth(statusText, 184) + "..."
+            ? font.plainSubstrByWidth(statusText, 184) + "…"
             : statusText;
-        g.drawString(font, clipped, 8, 89, color, false);
+        g.drawString(font, clipped, 8, 88, color, false);
     }
 
     @Override

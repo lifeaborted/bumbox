@@ -67,5 +67,9 @@
   "tooltip.customdiscs.album.full": "Альбом заполнен (%d/%d)",
   "tooltip.customdiscs.album.no_place": "Сначала достаньте пластинки из альбома",
   "tooltip.customdiscs.album.insert_hint": "Shift+ПКМ (пластинка в левой руке) — добавить в альбом",
+  "item.customdiscs.radio_antenna": "Антенна связи",
+  "tooltip.customdiscs.antenna.badge": "✦ Антенна связи (стриминг активен)",
+  "tooltip.customdiscs.antenna.installed": "Антенна установлена — доступен стриминг из сети!",
+  "tooltip.customdiscs.antenna.already": "Антенна уже установлена на этой станции",
   "tooltip.customdiscs.album.extract_hint": "Взять на курсор + Ctrl+ЛКМ по пустому слоту — достать"
 }

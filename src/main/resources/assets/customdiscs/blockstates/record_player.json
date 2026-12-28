@@ -1,8 +1,12 @@
 {
   "variants": {
-    "facing=north": { "model": "customdiscs:block/record_player" },
-    "facing=east":  { "model": "customdiscs:block/record_player", "y": 90 },
-    "facing=south": { "model": "customdiscs:block/record_player", "y": 180 },
-    "facing=west":  { "model": "customdiscs:block/record_player", "y": 270 }
+    "facing=north,half=lower": { "model": "customdiscs:block/record_player" },
+    "facing=east,half=lower":  { "model": "customdiscs:block/record_player", "y": 90 },
+    "facing=south,half=lower": { "model": "customdiscs:block/record_player", "y": 180 },
+    "facing=west,half=lower":  { "model": "customdiscs:block/record_player", "y": 270 },
+    "facing=north,half=upper": { "model": "customdiscs:block/record_player_upper" },
+    "facing=east,half=upper":  { "model": "customdiscs:block/record_player_upper", "y": 90 },
+    "facing=south,half=upper": { "model": "customdiscs:block/record_player_upper", "y": 180 },
+    "facing=west,half=upper":  { "model": "customdiscs:block/record_player_upper", "y": 270 }
   }
 }

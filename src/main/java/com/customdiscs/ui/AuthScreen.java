@@ -55,6 +55,7 @@ public class AuthScreen extends Screen {
     private EditBox vkHostBox;
     private EditBox yandexBox;
     private EditBox youtubeCookiesBox;
+    private EditBox soundcloudBox;
 
     private Button vkLoginBtn;
     private Button vkQrBtn;
@@ -189,6 +190,28 @@ public class AuthScreen extends Screen {
             saveTokens(tokens.withYoutubeCookies(""));
             statusText = "Cookies YouTube удалены";
         }).bounds(left + 205, ytY + 10, 41, 18).build());
+
+        // --- SoundCloud profile (for likes/favorites) ---
+        int scY = ytY + 34;
+        soundcloudBox = new EditBox(font, left, scY + 10, 156, 16, Component.literal("SoundCloud profile"));
+        soundcloudBox.setMaxLength(256);
+        soundcloudBox.setHint(Component.literal("Ник или URL SoundCloud"));
+        if (tokens.hasSoundcloudProfile()) {
+            soundcloudBox.setValue(tokens.soundcloudProfile());
+        }
+        addRenderableWidget(soundcloudBox);
+
+        addRenderableWidget(Button.builder(Component.literal("Сохр."), btn -> {
+            String sc = soundcloudBox.getValue().trim();
+            saveTokens(tokens.withSoundcloudProfile(sc));
+            statusText = sc.isEmpty() ? "Профиль SoundCloud очищен" : "SoundCloud сохранён: " + sc;
+        }).bounds(left + 160, scY + 9, 42, 18).build());
+
+        addRenderableWidget(Button.builder(Component.literal("Сброс"), btn -> {
+            soundcloudBox.setValue("");
+            saveTokens(tokens.withSoundcloudProfile(""));
+            statusText = "Профиль SoundCloud удалён";
+        }).bounds(left + 205, scY + 9, 41, 18).build());
 
         // Кнопка открытия капчи в браузере (под превью справа, видна только при капче)
         int qrX = left + colW + 14;
@@ -597,6 +620,17 @@ public class AuthScreen extends Screen {
     }
 
     @Override
+    public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        super.renderBackground(g, mouseX, mouseY, partialTick);
+        int panelW = 388;
+        int panelH = Math.min(height - 12, 242);
+        int px = width / 2 - panelW / 2;
+        int py = 4;
+        ModUiTheme.drawPanel(g, px, py, panelW, panelH);
+        ModUiTheme.drawHeaderAccent(g, px + 6, py + 6, 10, ModUiTheme.ACCENT);
+    }
+
+    @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
 
@@ -604,14 +638,14 @@ public class AuthScreen extends Screen {
         int qrX = left + 260;
         int qrY = 38;
 
-        g.drawCenteredString(font, title, width / 2, 8, 0xFFFFFF);
+        g.drawCenteredString(font, title, width / 2, 8, ModUiTheme.TEXT);
 
         String vkState;
         int vkColor;
         if (tokens.hasVk()) {
             if (tokens.isVkExpired() && !tokens.canRefreshVk()) {
                 vkState = "токен истёк";
-                vkColor = 0xFFAA55;
+                vkColor = ModUiTheme.WARN;
             } else {
                 String suffix = tokens.canRefreshVk() ? ", автопродл." : "";
                 if (tokens.vkExpiresAt() > 0 && !tokens.canRefreshVk()) {
@@ -619,11 +653,11 @@ public class AuthScreen extends Screen {
                     suffix = ", ~" + leftHours + " ч";
                 }
                 vkState = "ID " + (tokens.vkUserId().isEmpty() ? "?" : tokens.vkUserId()) + suffix;
-                vkColor = 0x55FF55;
+                vkColor = ModUiTheme.ACCENT;
             }
         } else {
             vkState = "не выполнен";
-            vkColor = 0xCCCCCC;
+            vkColor = ModUiTheme.MUTED;
         }
         g.drawString(font, "VK Музыка (" + vkState + ")", left, 24, vkColor, false);
 
@@ -631,29 +665,32 @@ public class AuthScreen extends Screen {
             ? (tokens.yandexUserId().isEmpty() ? "подключён" : "UID " + tokens.yandexUserId())
             : "не выполнен";
         g.drawString(font, "Яндекс Музыка (" + yaState + ")", left, 102,
-            tokens.hasYandex() ? 0x55FF55 : 0xCCCCCC, false);
+            tokens.hasYandex() ? ModUiTheme.ACCENT : ModUiTheme.MUTED, false);
 
         String ytState = tokens.hasYoutubeCookies() ? "cookies заданы" : "гость (VisionOS)";
         g.drawString(font, "YouTube (" + ytState + ")", left, 158,
-            tokens.hasYoutubeCookies() ? 0x55FF55 : 0xCCCCCC, false);
+            tokens.hasYoutubeCookies() ? ModUiTheme.ACCENT : ModUiTheme.MUTED, false);
 
-        // Панель QR-кода / капчи справа
-        g.fill(qrX - 4, qrY - 4, qrX + QR_SIZE + 4, qrY + QR_SIZE + 20, 0xAA101824);
-        g.renderOutline(qrX - 4, qrY - 4, QR_SIZE + 8, QR_SIZE + 24, 0xFF3E566E);
+        String scState = tokens.hasSoundcloudProfile() ? tokens.soundcloudProfile() : "не задан";
+        g.drawString(font, "SoundCloud (" + scState + ")", left, 192,
+            tokens.hasSoundcloudProfile() ? ModUiTheme.ACCENT : ModUiTheme.MUTED, false);
+
+        // Панель QR-кода / капчи справа в едином стиле
+        ModUiTheme.drawWell(g, qrX - 4, qrY - 4, QR_SIZE + 8, QR_SIZE + 24);
         if (previewTextureId != null) {
             g.blit(previewTextureId, qrX, qrY, QR_SIZE, QR_SIZE, 0, 0, QR_SIZE, QR_SIZE, QR_SIZE, QR_SIZE);
         } else {
-            g.drawCenteredString(font, previewLabel, qrX + QR_SIZE / 2, qrY + QR_SIZE / 2 - 4, 0xFF8CA6BA);
+            g.drawCenteredString(font, previewLabel, qrX + QR_SIZE / 2, qrY + QR_SIZE / 2 - 4, ModUiTheme.MUTED);
         }
         if (!previewCaption.isEmpty()) {
             String clippedCap = font.width(previewCaption) > QR_SIZE + 2
                 ? font.plainSubstrByWidth(previewCaption, QR_SIZE - 4) + "…" : previewCaption;
-            g.drawCenteredString(font, clippedCap, qrX + QR_SIZE / 2, qrY + QR_SIZE + 6, 0xFFFFDD88);
+            g.drawCenteredString(font, clippedCap, qrX + QR_SIZE / 2, qrY + QR_SIZE + 6, ModUiTheme.BRASS);
         }
 
         String clipped = font.width(statusText) > width - 20
             ? font.plainSubstrByWidth(statusText, width - 28) + "…" : statusText;
-        g.drawCenteredString(font, clipped, width / 2, height - 38, 0xFFFFAA);
+        g.drawCenteredString(font, clipped, width / 2, height - 36, ModUiTheme.BRASS);
     }
 
     @Override

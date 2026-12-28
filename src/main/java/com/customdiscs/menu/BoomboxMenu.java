@@ -10,6 +10,8 @@ import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ContainerData;
+import net.minecraft.world.inventory.SimpleContainerData;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemContainerContents;
@@ -38,6 +40,7 @@ public final class BoomboxMenu extends AbstractContainerMenu {
     private final String boomboxId;
     private ItemStack sourceStack;
     private final Container discContainer;
+    private final ContainerData syncData;
 
     /** Конструктор, который вызывает MenuType на клиенте и сервере. */
     public BoomboxMenu(int syncId, Inventory playerInventory) {
@@ -51,6 +54,9 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         this.sourceStack = sourceStack == null ? ItemStack.EMPTY : sourceStack;
         String id = this.sourceStack.get(CustomDiscsMod.BOOMBOX_ID);
         this.boomboxId = id == null ? "" : id;
+        this.syncData = new SimpleContainerData(1);
+        this.syncData.set(0, Boolean.TRUE.equals(this.sourceStack.get(CustomDiscsMod.HAS_ANTENNA)) ? 1 : 0);
+        addDataSlots(this.syncData);
 
         this.discContainer = new SimpleContainer(1) {
             @Override
@@ -130,6 +136,10 @@ public final class BoomboxMenu extends AbstractContainerMenu {
 
     public String boomboxId() {
         return boomboxId;
+    }
+
+    public boolean hasAntenna() {
+        return syncData.get(0) != 0;
     }
 
     /** Все треки текущей пластинки или альбома в слоте (пустой список — слот пуст). */

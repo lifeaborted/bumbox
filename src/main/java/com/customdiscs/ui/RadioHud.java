@@ -19,8 +19,8 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 public final class RadioHud {
-    private static final int CYAN = 0xff46fbea, RED = 0xffff405e, INK = 0xff080e19,
-        WHITE = 0xfff3fcff, MUTED = 0xff97bfca, PANEL = 0xe909101d;
+    private static final int CYAN = ModUiTheme.ACCENT, RED = ModUiTheme.LIVE, INK = 0xFF0B0D11,
+        WHITE = ModUiTheme.TEXT, MUTED = ModUiTheme.MUTED, PANEL = 0xEE1A1C22;
     private static final ResourceLocation ART = ResourceLocation.fromNamespaceAndPath("customdiscs", "radio_cover");
 
     private record Song(
@@ -193,8 +193,8 @@ public final class RadioHud {
         int right = width - 7, top = mc.player.getActiveEffects().isEmpty() ? 7 : 58;
         String name = clip(f, d.displayName(), Math.min(190, width / 2 - 18));
         int left = right - f.width(name) - 22;
-        g.fill(left, top, right, top + 15, PANEL);
-        g.fill(right - 2, top, right, top + 15, RED);
+        ModUiTheme.drawPanel(g, left - 2, top - 1, right - left + 3, 17);
+        g.fill(right - 2, top, right, top + 14, RED);
         for (int i = 0; i < 5; i++) {
             int u = left + 3 + 3 * i;
             int h = 1 + Math.round(8 * bars[i * 4]);
@@ -208,16 +208,14 @@ public final class RadioHud {
         int x = 8 - (int) (205 * Math.pow(1 - t, 3)), y = Math.max(top + 19, height / 2 - 45);
         if (y + 77 > height - 34) y = height - 111;
         int end = x + 190;
-        g.fill(x, y, end - 8, y + 76, PANEL);
-        for (int i = 0; i < 8; i++) g.fill(end - 8 + i, y + i, end - 7 + i, y + 76 - i, PANEL);
-        g.fill(x, y, x + 2, y + 76, RED);
-        g.fill(x + 2, y, x + 99, y + 13, RED);
-        for (int i = 0; i < 6; i++) g.fill(x + 99 + i, y, x + 100 + i, y + 13 - 2 * i, RED);
-        g.drawString(f, paused ? "II ПАУЗА // 01" : "▶  ЭФИР  //  01", x + 7, y + 3, INK, false);
+        ModUiTheme.drawPanel(g, x, y, 190, 76);
+        g.fill(x + 1, y + 1, x + 3, y + 75, paused ? ModUiTheme.BRASS : CYAN);
+        g.fill(x + 3, y + 1, x + 100, y + 13, ModUiTheme.WELL_BG);
+        g.drawString(f, paused ? "II ПАУЗА" : "▶  ЭФИР", x + 8, y + 3, paused ? ModUiTheme.BRASS : CYAN, false);
         String source = d.source().toUpperCase(Locale.ROOT);
-        g.drawString(f, clip(f, source, 68), x + 111, y + 4, CYAN, false);
+        g.drawString(f, clip(f, source, 68), x + 108, y + 3, ModUiTheme.BRASS, false);
         int a = x + 8, b = y + 19;
-        g.fill(a - 1, b - 1, a + 49, b + 49, 0xff345661);
+        ModUiTheme.drawWell(g, a - 1, b - 1, 50, 50);
         if (textured) g.blit(ART, a, b, 48, 48, 0, 0, 64, 64, 64, 64);
         else vinyl(g, a, b, d.labelColor());
         int tx = x + 63;

@@ -67,5 +67,9 @@
   "tooltip.customdiscs.album.full": "Album is full (%d/%d)",
   "tooltip.customdiscs.album.no_place": "Take discs out of the album first",
   "tooltip.customdiscs.album.insert_hint": "Shift+RMB (disc in offhand) — add to album",
+  "item.customdiscs.radio_antenna": "Radio Antenna",
+  "tooltip.customdiscs.antenna.badge": "✦ Radio Antenna (online streaming enabled)",
+  "tooltip.customdiscs.antenna.installed": "Antenna installed — online streaming unlocked!",
+  "tooltip.customdiscs.antenna.already": "This station already has an antenna installed",
   "tooltip.customdiscs.album.extract_hint": "Pick up + Ctrl+click empty slot — extract"
 }

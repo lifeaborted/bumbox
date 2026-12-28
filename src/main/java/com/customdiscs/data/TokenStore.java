@@ -22,14 +22,15 @@ public record TokenStore(
     long vkExpiresAt,
     String yandexToken,
     String yandexUserId,
-    String youtubeCookies
+    String youtubeCookies,
+    String soundcloudProfile
 ) {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path FILE = FabricLoader.getInstance()
         .getConfigDir().resolve("customdiscs_secrets.json");
 
     public static TokenStore empty() {
-        return new TokenStore("", "", "", "", "", "", 0L, "", "", "");
+        return new TokenStore("", "", "", "", "", "", 0L, "", "", "", "");
     }
 
     public static TokenStore load() {
@@ -48,7 +49,8 @@ public record TokenStore(
                 Math.max(0L, parsed.vkExpiresAt),
                 nonNull(parsed.yandexToken),
                 nonNull(parsed.yandexUserId),
-                nonNull(parsed.youtubeCookies)
+                nonNull(parsed.youtubeCookies),
+                nonNull(parsed.soundcloudProfile)
             );
         } catch (Exception e) {
             return empty();
@@ -92,7 +94,8 @@ public record TokenStore(
             Math.max(0L, expiresAt),
             yandexToken,
             yandexUserId,
-            youtubeCookies
+            youtubeCookies,
+            soundcloudProfile
         );
     }
 
@@ -107,14 +110,15 @@ public record TokenStore(
             Math.max(0L, newExpiresAt),
             yandexToken,
             yandexUserId,
-            youtubeCookies
+            youtubeCookies,
+            soundcloudProfile
         );
     }
 
     public TokenStore withVkDeviceId(String deviceId) {
         return new TokenStore(
             vkToken, vkSecret, vkUserId, nonNull(deviceId), vkTrustedHash,
-            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, youtubeCookies
+            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, youtubeCookies, soundcloudProfile
         );
     }
 
@@ -125,14 +129,21 @@ public record TokenStore(
     public TokenStore withYandex(String token, String userId) {
         return new TokenStore(
             vkToken, vkSecret, vkUserId, vkDeviceId, vkTrustedHash,
-            vkTokenSource, vkExpiresAt, nonNull(token), nonNull(userId), youtubeCookies
+            vkTokenSource, vkExpiresAt, nonNull(token), nonNull(userId), youtubeCookies, soundcloudProfile
         );
     }
 
     public TokenStore withYoutubeCookies(String cookies) {
         return new TokenStore(
             vkToken, vkSecret, vkUserId, vkDeviceId, vkTrustedHash,
-            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, nonNull(cookies)
+            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, nonNull(cookies), soundcloudProfile
+        );
+    }
+
+    public TokenStore withSoundcloudProfile(String profile) {
+        return new TokenStore(
+            vkToken, vkSecret, vkUserId, vkDeviceId, vkTrustedHash,
+            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, youtubeCookies, nonNull(profile)
         );
     }
 
@@ -143,6 +154,7 @@ public record TokenStore(
     }
     public boolean hasYandex() { return !yandexToken.isBlank(); }
     public boolean hasYoutubeCookies() { return !youtubeCookies.isBlank(); }
+    public boolean hasSoundcloudProfile() { return !soundcloudProfile.isBlank(); }
 
     private static String nonNull(String s) { return s == null ? "" : s; }
 }

@@ -38,7 +38,7 @@ public final class TrackProviders {
     public record FavoriteTrack(String source, String url, String artist, String title,
                                 int durationSec, int labelColor, String artwork) {}
 
-    /** Выгружает список избранных треков пользователя из VK или Яндекс Музыки. */
+    /** Выгружает список избранных треков пользователя из VK, Яндекс Музыки, YouTube или SoundCloud. */
     public static List<FavoriteTrack> fetchFavorites(String service, TokenStore tokens, int limit) throws Exception {
         int cap = Math.max(1, Math.min(200, limit));
         if ("vk".equalsIgnoreCase(service)) {
@@ -47,7 +47,172 @@ public final class TrackProviders {
         if ("yandex".equalsIgnoreCase(service)) {
             return fetchYandexFavorites(tokens, cap);
         }
-        throw new IllegalArgumentException("Избранное пока поддерживается для VK и Яндекс Музыки");
+        if ("youtube".equalsIgnoreCase(service)) {
+            return fetchYouTubeFavorites(tokens, cap);
+        }
+        if ("soundcloud".equalsIgnoreCase(service)) {
+            return fetchSoundCloudFavorites(tokens, cap);
+        }
+        throw new IllegalArgumentException("Неизвестный сервис избранного: " + service);
+    }
+
+    private static List<FavoriteTrack> fetchYouTubeFavorites(TokenStore tokens, int limit) throws Exception {
+        String cookies = YouTubeExtractor.normalizeCookiesInput(tokens.youtubeCookies());
+        if (cookies.isBlank()) {
+            throw new IllegalStateException("Для избранного YouTube нужны cookies (кнопка «Акк.» → Web)");
+        }
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36");
+        headers.put("Cookie", cookies);
+        headers.put("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
+
+        // Сначала пробуем Liked Music (LM), затем общие лайки YouTube (LL)
+        List<FavoriteTrack> list = parseYouTubePlaylistPage("https://www.youtube.com/playlist?list=LM", headers, limit);
+        if (list.isEmpty()) {
+            list = parseYouTubePlaylistPage("https://www.youtube.com/playlist?list=LL", headers, limit);
+        }
+        if (list.isEmpty()) {
+            throw new IOException("Не найдены лайкнутые треки YouTube (проверьте вход в аккаунт)");
+        }
+        return list;
+    }
+
+    private static List<FavoriteTrack> parseYouTubePlaylistPage(String url, Map<String, String> headers, int limit) {
+        try {
+            String html = getString(url, headers);
+            int marker = html.indexOf("var ytInitialData = ");
+            if (marker < 0) marker = html.indexOf("window[\"ytInitialData\"] = ");
+            if (marker < 0) return List.of();
+            int start = html.indexOf('{', marker);
+            if (start < 0) return List.of();
+            String jsonStr = extractBalancedJson(html, start);
+            if (jsonStr.isEmpty()) return List.of();
+            JsonObject root = JsonParser.parseString(jsonStr).getAsJsonObject();
+            List<FavoriteTrack> result = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            collectYtPlaylistVideos(root, result, seen, limit);
+            return result;
+        } catch (Exception e) {
+            LOGGER.warn("YouTube favorites parse failed for {}: {}", url, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static void collectYtPlaylistVideos(JsonElement el, List<FavoriteTrack> out, Set<String> seen, int limit) {
+        if (el == null || out.size() >= limit) return;
+        if (el.isJsonObject()) {
+            JsonObject obj = el.getAsJsonObject();
+            if (obj.has("playlistVideoRenderer") && obj.get("playlistVideoRenderer").isJsonObject()) {
+                JsonObject vr = obj.getAsJsonObject("playlistVideoRenderer");
+                String vid = image(vr, "videoId");
+                if (!vid.isEmpty() && seen.add(vid)) {
+                    String title = extractYtText(vr.get("title"));
+                    String author = extractYtText(vr.get("shortBylineText"));
+                    int dur = 0;
+                    try {
+                        String ls = image(vr, "lengthSeconds");
+                        if (!ls.isEmpty()) dur = Integer.parseInt(ls);
+                    } catch (NumberFormatException ignored) {}
+                    out.add(new FavoriteTrack(
+                        "youtube",
+                        "https://www.youtube.com/watch?v=" + vid,
+                        author.isEmpty() ? "YouTube" : author,
+                        title.isEmpty() ? vid : title,
+                        dur,
+                        0xFF3333,
+                        "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg"
+                    ));
+                }
+                return;
+            }
+            for (var entry : obj.entrySet()) {
+                collectYtPlaylistVideos(entry.getValue(), out, seen, limit);
+                if (out.size() >= limit) return;
+            }
+        } else if (el.isJsonArray()) {
+            for (JsonElement child : el.getAsJsonArray()) {
+                collectYtPlaylistVideos(child, out, seen, limit);
+                if (out.size() >= limit) return;
+            }
+        }
+    }
+
+    private static String extractYtText(JsonElement el) {
+        if (el == null || !el.isJsonObject()) return "";
+        JsonObject o = el.getAsJsonObject();
+        if (o.has("simpleText") && o.get("simpleText").isJsonPrimitive()) {
+            return o.get("simpleText").getAsString();
+        }
+        if (o.has("runs") && o.get("runs").isJsonArray()) {
+            StringBuilder sb = new StringBuilder();
+            for (JsonElement r : o.getAsJsonArray("runs")) {
+                if (r.isJsonObject()) sb.append(image(r.getAsJsonObject(), "text"));
+            }
+            return sb.toString();
+        }
+        return "";
+    }
+
+    private static String extractBalancedJson(String s, int openIdx) {
+        int depth = 0;
+        boolean inStr = false;
+        boolean esc = false;
+        for (int i = openIdx; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inStr) {
+                if (esc) esc = false;
+                else if (c == '\\') esc = true;
+                else if (c == '"') inStr = false;
+            } else {
+                if (c == '"') inStr = true;
+                else if (c == '{') depth++;
+                else if (c == '}') {
+                    depth--;
+                    if (depth == 0) return s.substring(openIdx, i + 1);
+                }
+            }
+        }
+        return "";
+    }
+
+    private static List<FavoriteTrack> fetchSoundCloudFavorites(TokenStore tokens, int limit) throws Exception {
+        String profile = tokens.soundcloudProfile().trim();
+        if (profile.isEmpty()) {
+            throw new IllegalStateException("Укажите ник/ссылку SoundCloud в окне «Акк.»");
+        }
+        String profileUrl = profile.startsWith("http://") || profile.startsWith("https://")
+            ? profile
+            : "https://soundcloud.com/" + profile.replaceFirst("^@", "");
+        String clientId = scrapeSoundCloudClientId();
+        String resolveApi = "https://api-v2.soundcloud.com/resolve?url="
+            + URLEncoder.encode(profileUrl, StandardCharsets.UTF_8) + "&client_id=" + clientId;
+        JsonObject user = JsonParser.parseString(getString(resolveApi, Map.of())).getAsJsonObject();
+        if (!user.has("id")) {
+            throw new IOException("Профиль SoundCloud не найден");
+        }
+        long userId = user.get("id").getAsLong();
+        String likesApi = "https://api-v2.soundcloud.com/users/" + userId
+            + "/track_likes?client_id=" + clientId + "&limit=" + limit;
+        JsonObject root = JsonParser.parseString(getString(likesApi, Map.of())).getAsJsonObject();
+        JsonArray coll = root.getAsJsonArray("collection");
+        if (coll == null || coll.isEmpty()) return List.of();
+        List<FavoriteTrack> list = new ArrayList<>();
+        for (JsonElement el : coll) {
+            if (list.size() >= limit) break;
+            if (!el.isJsonObject()) continue;
+            JsonObject item = el.getAsJsonObject();
+            JsonObject track = item.has("track") && item.get("track").isJsonObject()
+                ? item.getAsJsonObject("track") : null;
+            if (track == null) continue;
+            String perm = image(track, "permalink_url");
+            if (perm.isEmpty()) continue;
+            String title = image(track, "title");
+            String artist = image(track, "user", "username");
+            int dur = track.has("duration") ? track.get("duration").getAsInt() / 1000 : 0;
+            String art = image(track, "artwork_url").replace("-large.", "-t500x500.");
+            list.add(new FavoriteTrack("soundcloud", perm, artist, title, dur, 0xFF5500, art));
+        }
+        return list;
     }
 
     private static List<FavoriteTrack> fetchVkFavorites(TokenStore tokens, int limit) throws Exception {

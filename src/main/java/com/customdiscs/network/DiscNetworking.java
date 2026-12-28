@@ -118,6 +118,24 @@ public final class DiscNetworking {
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
+    public record RecordPlayerControlC2S(BlockPos pos, byte action) implements CustomPacketPayload {
+        public static final byte ACTION_TOGGLE_PAUSE = 0;
+        public static final byte ACTION_PREV = 1;
+        public static final byte ACTION_NEXT = 2;
+        public static final byte ACTION_STOP = 3;
+        public static final byte ACTION_TOGGLE_SHUFFLE = 4;
+        public static final byte ACTION_TOGGLE_REPEAT = 5;
+
+        public static final Type<RecordPlayerControlC2S> TYPE =
+            new Type<>(ResourceLocation.fromNamespaceAndPath(CustomDiscsMod.MOD_ID, "record_player_control"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, RecordPlayerControlC2S> CODEC = StreamCodec.composite(
+            BlockPos.STREAM_CODEC, RecordPlayerControlC2S::pos,
+            ByteBufCodecs.BYTE, RecordPlayerControlC2S::action,
+            RecordPlayerControlC2S::new
+        );
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
     private record QueuedSend(ServerPlayer player, DownloadChunkS2C payload) {}
     private static final Queue<QueuedSend> SEND_QUEUE = new ConcurrentLinkedQueue<>();
 
@@ -173,6 +191,7 @@ public final class DiscNetworking {
         PayloadTypeRegistry.playC2S().register(ClearDiscC2S.TYPE, ClearDiscC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(PrintCoverC2S.TYPE, PrintCoverC2S.CODEC);
         PayloadTypeRegistry.playC2S().register(ExtractAlbumDiscC2S.TYPE, ExtractAlbumDiscC2S.CODEC);
+        PayloadTypeRegistry.playC2S().register(RecordPlayerControlC2S.TYPE, RecordPlayerControlC2S.CODEC);
         PayloadTypeRegistry.playS2C().register(DownloadChunkS2C.TYPE, DownloadChunkS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(PlayDiscS2C.TYPE, PlayDiscS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(StopDiscS2C.TYPE, StopDiscS2C.CODEC);
