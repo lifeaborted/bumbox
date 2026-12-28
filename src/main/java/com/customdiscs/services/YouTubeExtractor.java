@@ -14,6 +14,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -77,6 +79,106 @@ public final class YouTubeExtractor {
         return m.find() ? m.group(1) : null;
     }
 
+    /**
+     * Принимает:
+     * 1) путь к локальному cookies.txt (Netscape format),
+     * 2) содержимое Netscape cookies.txt,
+     * 3) готовую строку Cookie header ("SAPISID=...; SID=...").
+     * Возвращает компактную строку Cookie header для youtube.com.
+     */
+    public static String normalizeCookiesInput(String rawInput) {
+        if (rawInput == null) return "";
+        String trimmed = rawInput.trim();
+        if (trimmed.isEmpty()) return "";
+
+        String content = trimmed;
+        String candidatePath = stripQuotes(trimmed);
+        if (!candidatePath.contains("\n") && !candidatePath.contains(";")) {
+            try {
+                Path p = Path.of(candidatePath);
+                if (Files.isRegularFile(p)) {
+                    content = Files.readString(p, StandardCharsets.UTF_8);
+                }
+            } catch (Exception ignored) {
+                // Не путь к файлу — трактуем как строку cookies
+            }
+        }
+
+        if (content.startsWith("# Netscape") || content.contains("\tTRUE\t") || content.contains("\tFALSE\t")) {
+            return parseNetscapeCookies(content);
+        }
+        if (content.regionMatches(true, 0, "Cookie:", 0, 7)) {
+            content = content.substring(7).trim();
+        }
+        return content.replace("\r", "").replace("\n", "; ").trim();
+    }
+
+    public static String parseNetscapeCookies(String netscapeText) {
+        if (netscapeText == null || netscapeText.isBlank()) return "";
+        long nowSec = Instant.now().getEpochSecond();
+        Map<String, String> cookies = new LinkedHashMap<>();
+        Set<String> ytPreferred = new HashSet<>();
+
+        for (String rawLine : netscapeText.split("\\r?\\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+            if (line.startsWith("#HttpOnly_")) {
+                line = line.substring("#HttpOnly_".length());
+            } else if (line.startsWith("#")) {
+                continue;
+            }
+            String[] parts = line.split("\t");
+            if (parts.length < 7) continue;
+
+            String domain = parts[0].trim().toLowerCase(Locale.ROOT);
+            boolean isYt = domain.equals("youtube.com") || domain.endsWith(".youtube.com");
+            boolean isGoogle = domain.equals("google.com") || domain.endsWith(".google.com");
+            if (!isYt && !isGoogle) continue;
+
+            try {
+                long expires = Long.parseLong(parts[4].trim());
+                if (expires > 0 && expires < nowSec) continue;
+            } catch (NumberFormatException ignored) {}
+
+            String name = parts[5].trim();
+            String value = parts[6].trim();
+            if (name.isEmpty()) continue;
+            if (isYt || !ytPreferred.contains(name)) {
+                cookies.put(name, value);
+                if (isYt) ytPreferred.add(name);
+            }
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (var e : cookies.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    public static int countCookiePairs(String cookieHeader) {
+        if (cookieHeader == null || cookieHeader.isBlank()) return 0;
+        int count = 0;
+        for (String part : cookieHeader.split(";")) {
+            if (part.indexOf('=') > 0) count++;
+        }
+        return count;
+    }
+
+    public static boolean looksLikeFilePath(String rawInput) {
+        if (rawInput == null) return false;
+        String s = stripQuotes(rawInput.trim());
+        return !s.contains("=") && !s.contains("\n") && (s.endsWith(".txt") || s.contains(":\\") || s.startsWith("/"));
+    }
+
+    private static String stripQuotes(String s) {
+        if (s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")))) {
+            return s.substring(1, s.length() - 1).trim();
+        }
+        return s;
+    }
+
     public static ExtractionResult extract(HttpClient http, String url, String cookies) throws Exception {
         String videoId = extractVideoId(url);
         if (videoId == null) {
@@ -87,7 +189,7 @@ public final class YouTubeExtractor {
         ensureBaseJs(http, videoId);
         String baseJs = cachedBaseJs;
         String visitorData = cachedVisitorData;
-        String cleanCookies = cookies == null ? "" : cookies.trim();
+        String cleanCookies = normalizeCookiesInput(cookies);
 
         List<StreamCandidate> allCandidates = new ArrayList<>();
         String title = videoId;
@@ -156,7 +258,7 @@ public final class YouTubeExtractor {
         List<StreamCandidate> result = new ArrayList<>();
         String baseJs = cachedBaseJs;
         String visitorData = cachedVisitorData;
-        String cleanCookies = cookies == null ? "" : cookies.trim();
+        String cleanCookies = normalizeCookiesInput(cookies);
         for (String clientKey : new String[]{"ANDROID_VR", "WEB"}) {
             try {
                 JsonObject resp = requestPlayer(http, clientKey, videoId, visitorData, cleanCookies);

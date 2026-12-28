@@ -116,4 +116,25 @@ class AuthParsersTest {
         assertFalse(com.customdiscs.audio.CoverArt.isAllowedCoverHost("evil.example.com"));
         assertEquals("6287487", VkDeviceProfile.VK_HOST_CLIENT_ID);
     }
+
+    @Test
+    void parsesNetscapeYouTubeCookiesFile() {
+        long future = java.time.Instant.now().getEpochSecond() + 3600;
+        long past = 1000L;
+        String netscape = """
+            # Netscape HTTP Cookie File
+            .example.com\tTRUE\t/\tTRUE\t%d\tIGNORED\t1
+            .google.com\tTRUE\t/\tTRUE\t%d\tSAPISID\tgoogle_sid
+            .youtube.com\tTRUE\t/\tTRUE\t%d\tSAPISID\tyt_sid
+            #HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t%d\tSID\thttp_only_sid
+            .youtube.com\tTRUE\t/\tTRUE\t%d\tOLD_COOKIE\texpired
+            """.formatted(future, future, future, future, past);
+
+        String header = YouTubeExtractor.parseNetscapeCookies(netscape);
+        assertEquals("SAPISID=yt_sid; SID=http_only_sid", header);
+        assertEquals(2, YouTubeExtractor.countCookiePairs(header));
+        assertTrue(YouTubeExtractor.looksLikeFilePath("C:\\Users\\test\\cookies.txt"));
+        assertFalse(YouTubeExtractor.looksLikeFilePath("SAPISID=abc; SID=def"));
+        assertFalse(YouTubeExtractor.generateSapisidHash(header, "https://www.youtube.com").isEmpty());
+    }
 }

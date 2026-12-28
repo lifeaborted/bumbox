@@ -27,6 +27,27 @@ public class AlbumCoverItem extends Item {
         super(properties);
     }
 
+    /** true, если в обложке-альбоме лежит хотя бы одна пластинка с треками. */
+    public static boolean hasDiscs(ItemStack stack) {
+        return !getAllTracks(stack).isEmpty();
+    }
+
+    /** Возвращает все треки со всех пластинок внутри альбома в порядке добавления. */
+    public static List<DiscTrackData> getAllTracks(ItemStack stack) {
+        if (stack == null || stack.isEmpty() || !stack.is(CustomDiscsMod.ALBUM_COVER)) {
+            return List.of();
+        }
+        List<AlbumEntry> entries = stack.get(CustomDiscsMod.ALBUM_DISCS);
+        if (entries == null || entries.isEmpty()) return List.of();
+        List<DiscTrackData> all = new ArrayList<>();
+        for (AlbumEntry entry : entries) {
+            if (entry != null && entry.tracks() != null) {
+                all.addAll(entry.tracks());
+            }
+        }
+        return all.isEmpty() ? List.of() : List.copyOf(all);
+    }
+
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack main = player.getItemInHand(hand);

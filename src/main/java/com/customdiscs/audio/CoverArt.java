@@ -70,13 +70,14 @@ public final class CoverArt {
             var req = HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(6))
                 .header("User-Agent", USER_AGENT)
-                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                .header("Accept", "image/jpeg,image/png,image/gif;q=0.9")
                 .GET()
                 .build();
             var response = CLIENT.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            String contentType = response.headers().firstValue("Content-Type").orElse("?");
             try (var in = response.body()) {
                 if (response.statusCode() != 200) {
-                    LOGGER.warn("CoverArt: HTTP {} for cover {}", response.statusCode(), uri.getHost());
+                    LOGGER.warn("CoverArt: HTTP {} for cover {} (type={})", response.statusCode(), uri.getHost(), contentType);
                     return audio;
                 }
                 var limit = java.util.concurrent.CompletableFuture.runAsync(() -> {
@@ -88,7 +89,7 @@ public final class CoverArt {
                         LOGGER.warn("CoverArt: invalid image payload size {} bytes from {}", bytes.length, uri.getHost());
                         return audio;
                     }
-                    return embed(audio, bytes);
+                    return embed(audio, bytes, contentType);
                 } finally { limit.cancel(false); }
             }
         } catch (IOException | RuntimeException ex) {
@@ -98,10 +99,17 @@ public final class CoverArt {
     }
 
     static byte[] embed(byte[] audio, byte[] bytes) throws IOException {
+        return embed(audio, bytes, "unknown");
+    }
+
+    static byte[] embed(byte[] audio, byte[] bytes, String contentType) throws IOException {
         try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
             var readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) {
-                LOGGER.warn("CoverArt: unsupported image format ({} bytes)", bytes.length);
+                int preview = Math.min(12, bytes.length);
+                StringBuilder hex = new StringBuilder(preview * 2);
+                for (int i = 0; i < preview; i++) hex.append(String.format("%02x", bytes[i]));
+                LOGGER.warn("CoverArt: unsupported image format ({} bytes, type={}, magic={})", bytes.length, contentType, hex);
                 return audio;
             }
             var reader = readers.next();

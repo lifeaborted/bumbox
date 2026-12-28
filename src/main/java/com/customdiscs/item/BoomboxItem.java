@@ -1,9 +1,11 @@
 package com.customdiscs.item;
 
 import com.customdiscs.CustomDiscsMod;
+import com.customdiscs.data.AlbumEntry;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.menu.BoomboxMenu;
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
@@ -13,6 +15,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.level.Level;
@@ -55,12 +58,25 @@ public final class BoomboxItem extends Item {
 
     @Override
     public boolean isFoil(ItemStack stack) {
-        return stack.has(CustomDiscsMod.BOOMBOX_TRACK);
+        return stack.has(CustomDiscsMod.BOOMBOX_TRACK) || stack.has(DataComponents.CONTAINER);
     }
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> lines,
                                 TooltipFlag flag) {
+        ItemContainerContents container = stack.get(DataComponents.CONTAINER);
+        ItemStack inside = container == null ? ItemStack.EMPTY : container.copyOne();
+        if (!inside.isEmpty() && inside.is(CustomDiscsMod.ALBUM_COVER)) {
+            List<AlbumEntry> discs = inside.get(CustomDiscsMod.ALBUM_DISCS);
+            int discCount = discs == null ? 0 : discs.size();
+            lines.add(inside.getHoverName().copy().withStyle(ChatFormatting.GOLD));
+            if (discCount > 0) {
+                lines.add(Component.translatable("tooltip.customdiscs.album.header", discCount, discCount)
+                    .withStyle(ChatFormatting.GRAY));
+            }
+            lines.add(Component.translatable("tooltip.customdiscs.boombox").withStyle(ChatFormatting.AQUA));
+            return;
+        }
         List<DiscTrackData> playlist = stack.get(CustomDiscsMod.BOOMBOX_PLAYLIST);
         DiscTrackData data = stack.get(CustomDiscsMod.BOOMBOX_TRACK);
         if (playlist != null && playlist.size() > 1) {

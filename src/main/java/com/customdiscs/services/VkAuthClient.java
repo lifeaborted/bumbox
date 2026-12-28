@@ -442,9 +442,12 @@ public final class VkAuthClient {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("device_name", "CustomDiscs Minecraft");
         params.put("client_id", VkDeviceProfile.CLIENT_ID);
+        params.put("api_id", VkDeviceProfile.CLIENT_ID);
+        params.put("device_id", deviceId);
         params.put("force_regenerate", "1");
-        params.put("auth_code_flow", "1");
+        params.put("auth_code_flow", "0");
         params.put("access_token", anonymToken);
+        params.put("anonymous_token", anonymToken);
         params.put("v", VkDeviceProfile.API_VERSION_AUTH);
         params.put("lang", "ru");
         params.put("https", "1");
@@ -479,10 +482,13 @@ public final class VkAuthClient {
             Map<String, String> params = new LinkedHashMap<>();
             params.put("auth_hash", session.authHash());
             params.put("client_id", VkDeviceProfile.CLIENT_ID);
+            params.put("api_id", VkDeviceProfile.CLIENT_ID);
+            params.put("device_id", deviceId);
             params.put("v", VkDeviceProfile.API_VERSION_AUTH);
             params.put("lang", "ru");
             params.put("https", "1");
             params.put("access_token", session.anonymToken());
+            params.put("anonymous_token", session.anonymToken());
 
             JsonObject root = postForm(
                 VkDeviceProfile.API_BASE + "/method/auth.checkAuthCode",

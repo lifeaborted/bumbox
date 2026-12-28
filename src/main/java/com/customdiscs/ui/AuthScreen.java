@@ -5,6 +5,7 @@ import com.customdiscs.data.TokenStore;
 import com.customdiscs.services.VkAuthClient;
 import com.customdiscs.services.VkDeviceProfile;
 import com.customdiscs.services.YandexAuthHelper;
+import com.customdiscs.services.YouTubeExtractor;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.EncodeHintType;
 import com.google.zxing.common.BitMatrix;
@@ -146,17 +147,32 @@ public class AuthScreen extends Screen {
         // --- YouTube cookies (optional) ---
         int ytY = yaY + 56;
         youtubeCookiesBox = new EditBox(font, left, ytY + 11, 142, 16, Component.literal("YouTube cookies"));
-        youtubeCookiesBox.setMaxLength(8192);
-        youtubeCookiesBox.setHint(Component.literal("Cookies YT (необяз., 18+)"));
+        youtubeCookiesBox.setMaxLength(32768);
+        youtubeCookiesBox.setHint(Component.literal("Путь к cookies.txt или Cookie"));
         if (tokens.hasYoutubeCookies()) {
             youtubeCookiesBox.setValue(tokens.youtubeCookies());
         }
         addRenderableWidget(youtubeCookiesBox);
 
         addRenderableWidget(Button.builder(Component.literal("Сохр."), btn -> {
-            String cookies = youtubeCookiesBox.getValue().trim();
-            saveTokens(tokens.withYoutubeCookies(cookies));
-            statusText = cookies.isEmpty() ? "Cookies YouTube очищены" : "Cookies YouTube сохранены";
+            String raw = youtubeCookiesBox.getValue().trim();
+            if (raw.isEmpty()) {
+                saveTokens(tokens.withYoutubeCookies(""));
+                statusText = "Cookies YouTube очищены";
+                return;
+            }
+            String normalized = YouTubeExtractor.normalizeCookiesInput(raw);
+            int count = YouTubeExtractor.countCookiePairs(normalized);
+            if (count == 0) {
+                statusText = YouTubeExtractor.looksLikeFilePath(raw)
+                    ? "Файл cookies.txt не найден или не содержит кук YouTube"
+                    : "Не удалось распознать куки YouTube (нужен cookies.txt или SAPISID=...)";
+                return;
+            }
+            boolean hasSapisid = !YouTubeExtractor.generateSapisidHash(normalized, "https://www.youtube.com").isEmpty();
+            saveTokens(tokens.withYoutubeCookies(normalized));
+            youtubeCookiesBox.setValue(normalized);
+            statusText = "Cookies YT сохранены (" + count + " шт., SAPISID: " + (hasSapisid ? "да" : "нет") + ")";
         }).bounds(left + 146, ytY + 10, 48, 18).build());
 
         addRenderableWidget(Button.builder(Component.literal("Сброс"), btn -> {
