@@ -1,5 +1,5 @@
 plugins {
-    id 'fabric-loom' version '1.7-SNAPSHOT'
+    id 'fabric-loom' version '1.7.4'
     id 'maven-publish'
 }
 
@@ -16,7 +16,6 @@ java {
 
 repositories {
     mavenCentral()
-    maven { url 'https://jitpack.io' }
 }
 
 dependencies {
@@ -48,10 +47,15 @@ tasks.named('test') {
 }
 
 // Проверка содержимого итогового remap-JAR: Makefile вызывает её через `check`.
-tasks.register('verifyJar') {
-    dependsOn tasks.named('remapJar')
+def remappedJar = tasks.named('remapJar').flatMap { it.archiveFile }
+def verificationReport = layout.buildDirectory.file('reports/verifyJar/result.txt')
+def verifyJar = tasks.register('verifyJar') {
+    group = 'verification'
+    description = 'Checks the remapped mod JAR for required files, metadata and translations.'
+    inputs.file(remappedJar).withPathSensitivity(PathSensitivity.NONE)
+    outputs.file(verificationReport)
     doLast {
-        def jarFile = tasks.named('remapJar').get().archiveFile.get().asFile
+        def jarFile = remappedJar.get().asFile
         def required = [
             'fabric.mod.json',
             'customdiscs.mixins.json',
@@ -98,8 +102,11 @@ tasks.register('verifyJar') {
         } finally {
             zip.close()
         }
+        verificationReport.get().asFile.setText(required.join('\n') + '\n', 'UTF-8')
         println "verifyJar: OK -> ${jarFile.name} (${required.size()} обязательных файлов)"
     }
 }
 
-check.dependsOn tasks.named('verifyJar')
+tasks.named('check') {
+    dependsOn verifyJar
+}
