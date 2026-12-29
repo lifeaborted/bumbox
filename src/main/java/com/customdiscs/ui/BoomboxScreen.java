@@ -3,6 +3,7 @@ package com.customdiscs.ui;
 import com.customdiscs.audio.ClientBoomboxController;
 import com.customdiscs.audio.EqualizerPresets;
 import com.customdiscs.audio.EqualizerState;
+import com.customdiscs.audio.OnlineStreamEngine;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.data.TokenStore;
 import com.customdiscs.menu.BoomboxMenu;
@@ -18,8 +19,9 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * GUI бумбокса: слот пластинки, транспорт, громкость и 10 вертикальных
- * ползунков эквалайзера. Ползунки рисуются кодом, без внешних текстур.
+ * GUI переносного бумбокса: слот пластинки/альбома, съёмный слот Антенны связи,
+ * 10-полосный эквалайзер и вкладка сетевого избранного с ползунком прокрутки
+ * и быстрым потоковым стримингом.
  */
 public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     private static final int COLOR_TEXT = ModUiTheme.TEXT;
@@ -29,20 +31,26 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     private static final int COLOR_ACCENT_DIM = ModUiTheme.ACCENT_DIM;
     private static final int COLOR_WARN = ModUiTheme.WARN;
     private static final int COLOR_TRACK = ModUiTheme.TRACK_BG;
-    private static final int COLOR_PANEL = ModUiTheme.WELL_BG;
-    private static final int COLOR_SLOT = ModUiTheme.SLOT_BG;
-    private static final int COLOR_BORDER = ModUiTheme.BEVEL_LIGHT;
 
-    private static final int EQ_PANEL_TOP = 59;
-    private static final int EQ_PANEL_BOTTOM = 150;
+    private static final int EQ_PANEL_TOP = 61;
+    private static final int EQ_PANEL_BOTTOM = 152;
     private static final int BANDS_LEFT = 16;
     private static final int BANDS_RIGHT = 344;
-    private static final int BAND_TOP = 86;
-    private static final int BAND_BOTTOM = 122;
+    private static final int BAND_TOP = 88;
+    private static final int BAND_BOTTOM = 124;
     private static final int BAND_MID = (BAND_TOP + BAND_BOTTOM) / 2;
     private static final int VOLUME_LEFT = 204;
     private static final int VOLUME_WIDTH = 144;
     private static final int VOLUME_Y = 49;
+
+    private static final int NET_LIST_X = 14;
+    private static final int NET_LIST_Y = 84;
+    private static final int NET_LIST_W = 332;
+    private static final int NET_ROW_H = 13;
+    private static final int NET_VISIBLE_ROWS = 5;
+    private static final int NET_LIST_H = NET_VISIBLE_ROWS * NET_ROW_H;
+    private static final int NET_SCROLL_W = 6;
+    private static final int NET_SCROLL_X = NET_LIST_X + NET_LIST_W - NET_SCROLL_W - 1;
 
     private Button prevButton;
     private Button playButton;
@@ -62,10 +70,12 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     private List<DiscTrackData> lastSlotPlaylist = List.of();
     private boolean slotInitialized;
     private static volatile List<TrackProviders.FavoriteTrack> boomboxFavorites = List.of();
-    private static volatile String boomboxNetStatus = "Выберите сервис (требуется Антенна связи)";
+    private static volatile int boomboxFavIndex = -1;
+    private static volatile String boomboxNetStatus = "Выберите сервис";
     private static volatile boolean boomboxNetLoading = false;
     private int draggedBand = -1;
     private boolean draggingVolume;
+    private boolean draggingNetScroll;
 
     public BoomboxScreen(BoomboxMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
@@ -79,13 +89,13 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         int x = leftPos;
         int y = topPos;
         prevButton = addRenderableWidget(Button.builder(
-                Component.translatable("gui.customdiscs.boombox.prev"), b -> ClientBoomboxController.playPrev()
+                Component.translatable("gui.customdiscs.boombox.prev"), b -> onPrev()
             ).bounds(x + 204, y + 13, 20, 18).build());
         playButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.play"), b -> onPlay()
             ).bounds(x + 226, y + 13, 56, 18).build());
         nextButton = addRenderableWidget(Button.builder(
-                Component.translatable("gui.customdiscs.boombox.next"), b -> ClientBoomboxController.playNext()
+                Component.translatable("gui.customdiscs.boombox.next"), b -> onNext()
             ).bounds(x + 284, y + 13, 20, 18).build());
         stopButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.stop"), b -> ClientBoomboxController.stopActive()
@@ -97,15 +107,15 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         eqButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.eq.off"),
                 b -> ClientBoomboxController.toggleEnabled()
-            ).bounds(x + 12, y + 63, 76, 16).build());
+            ).bounds(x + 12, y + 65, 76, 16).build());
         presetButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.preset", ""),
                 b -> ClientBoomboxController.cyclePreset()
-            ).bounds(x + 92, y + 63, 126, 16).build());
+            ).bounds(x + 92, y + 65, 126, 16).build());
         resetButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.reset"),
                 b -> ClientBoomboxController.applyPreset(EqualizerPresets.Preset.FLAT)
-            ).bounds(x + 222, y + 63, 66, 16).build());
+            ).bounds(x + 222, y + 65, 66, 16).build());
         netModeButton = addRenderableWidget(Button.builder(
                 Component.literal("Сеть"),
                 b -> {
@@ -114,16 +124,16 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
                         syncTabVisibility();
                     }
                 }
-            ).bounds(x + 292, y + 63, 56, 16).build());
+            ).bounds(x + 292, y + 65, 56, 16).build());
 
         netVkBtn = addRenderableWidget(Button.builder(Component.literal("VK"), b -> loadNetFavorites("vk"))
-            .bounds(x + 14, y + 63, 40, 16).build());
+            .bounds(x + 14, y + 65, 40, 16).build());
         netYaBtn = addRenderableWidget(Button.builder(Component.literal("Янд"), b -> loadNetFavorites("yandex"))
-            .bounds(x + 58, y + 63, 44, 16).build());
+            .bounds(x + 58, y + 65, 44, 16).build());
         netYtBtn = addRenderableWidget(Button.builder(Component.literal("YT"), b -> loadNetFavorites("youtube"))
-            .bounds(x + 106, y + 63, 36, 16).build());
+            .bounds(x + 106, y + 65, 36, 16).build());
         netScBtn = addRenderableWidget(Button.builder(Component.literal("SC"), b -> loadNetFavorites("soundcloud"))
-            .bounds(x + 146, y + 63, 36, 16).build());
+            .bounds(x + 146, y + 65, 36, 16).build());
         syncTabVisibility();
         updateButtons();
     }
@@ -151,6 +161,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             try {
                 List<TrackProviders.FavoriteTrack> loaded = TrackProviders.fetchFavorites(service, TokenStore.load(), 100);
                 boomboxFavorites = List.copyOf(loaded);
+                boomboxFavIndex = -1;
                 netScroll = 0;
                 boomboxNetStatus = loaded.isEmpty() ? "Избранное пусто" : "Найдено: " + loaded.size() + " — кликните";
             } catch (Exception e) {
@@ -159,6 +170,29 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
                 boomboxNetLoading = false;
             }
         });
+    }
+
+    private boolean isOnlinePlayingOnBoombox() {
+        DiscTrackData cur = ClientBoomboxController.currentTrack();
+        return cur != null && cur.sha256().startsWith("stream:");
+    }
+
+    private void onPrev() {
+        if (isOnlinePlayingOnBoombox() && menu.hasAntenna() && !boomboxFavorites.isEmpty()) {
+            int cur = boomboxFavIndex < 0 ? 0 : boomboxFavIndex;
+            streamFavoriteOnBoombox((cur - 1 + boomboxFavorites.size()) % boomboxFavorites.size());
+            return;
+        }
+        ClientBoomboxController.playPrev();
+    }
+
+    private void onNext() {
+        if (isOnlinePlayingOnBoombox() && menu.hasAntenna() && !boomboxFavorites.isEmpty()) {
+            int cur = boomboxFavIndex < 0 ? 0 : boomboxFavIndex;
+            streamFavoriteOnBoombox((cur + 1) % boomboxFavorites.size());
+            return;
+        }
+        ClientBoomboxController.playNext();
     }
 
     private void onPlay() {
@@ -183,6 +217,11 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             }
             ClientBoomboxController.onDiscChanged(current);
         }
+        // Если вынули антенну во время онлайн-стрима на бумбоксе — сразу останавливаем
+        if (!menu.hasAntenna() && isOnlinePlayingOnBoombox()) {
+            OnlineStreamEngine.cancelAll();
+            ClientBoomboxController.stopActive();
+        }
         updateButtons();
     }
 
@@ -206,7 +245,8 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             : (activeOnline != null && ClientBoomboxController.isPaused(activeOnline));
         boolean playing = hasDisc ? (isCurrent && ClientBoomboxController.isPlayingDisc(playlist))
             : (activeOnline != null && ClientBoomboxController.isPlaying(activeOnline));
-        boolean multi = playlist.size() > 1 && isCurrent;
+        boolean multi = (playlist.size() > 1 && isCurrent)
+            || (isOnlinePlayingOnBoombox() && menu.hasAntenna() && boomboxFavorites.size() > 1);
 
         prevButton.active = multi;
         nextButton.active = multi;
@@ -249,34 +289,46 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         ModUiTheme.drawPanel(graphics, x, y, w, h);
         ModUiTheme.drawHeaderAccent(graphics, x + 6, y + 4, 9, menu.hasAntenna() ? ModUiTheme.BRASS : COLOR_ACCENT);
 
-        // Верхняя карточка текущего трека.
-        ModUiTheme.drawWell(graphics, x + 8, y + 16, 191, 42);
+        // Верхняя карточка текущего трека (вмещает оба слота слева: диск и антенну).
+        ModUiTheme.drawWell(graphics, x + 8, y + 15, 191, 43);
 
         // Панель эквалайзера / сетевого избранного.
         ModUiTheme.drawWell(graphics, x + 8, y + EQ_PANEL_TOP, w - 16, EQ_PANEL_BOTTOM - EQ_PANEL_TOP);
         if (!networkTab) {
             for (int i = 1; i < EqualizerState.BAND_COUNT; i++) {
                 int lineX = (int) Math.round(x + bandCenter(i) - (bandStep() / 2.0));
-                graphics.fill(lineX, y + 84, lineX + 1, y + 146, 0xFF23262F);
+                graphics.fill(lineX, y + 86, lineX + 1, y + 148, 0xFF23262F);
             }
         } else {
-            int lx = x + 14, ly = y + 83, lw = 332, rowH = 13;
-            graphics.fill(lx, ly, lx + lw, ly + 5 * rowH, ModUiTheme.TRACK_BG);
-            for (int r = 0; r < 5; r++) {
+            int lx = x + NET_LIST_X, ly = y + NET_LIST_Y;
+            int rowRight = x + NET_SCROLL_X - 2;
+            graphics.fill(lx, ly, lx + NET_LIST_W, ly + NET_LIST_H, ModUiTheme.TRACK_BG);
+            graphics.renderOutline(lx, ly, NET_LIST_W, NET_LIST_H, ModUiTheme.WELL_LIGHT);
+            int maxScroll = Math.max(0, boomboxFavorites.size() - NET_VISIBLE_ROWS);
+            if (netScroll > maxScroll) netScroll = maxScroll;
+            for (int r = 0; r < NET_VISIBLE_ROWS; r++) {
                 int idx = netScroll + r;
                 if (idx >= boomboxFavorites.size()) break;
-                int ry = ly + r * rowH;
-                graphics.fill(lx + 1, ry, lx + lw - 1, ry + rowH, r % 2 == 0 ? ModUiTheme.ROW_EVEN : ModUiTheme.ROW_ODD);
-                if (mouseX >= lx && mouseX <= lx + lw && mouseY >= ry && mouseY < ry + rowH) {
-                    graphics.renderOutline(lx + 1, ry, lw - 2, rowH, COLOR_ACCENT);
+                int ry = ly + r * NET_ROW_H;
+                int bg = (isOnlinePlayingOnBoombox() && idx == boomboxFavIndex)
+                    ? ModUiTheme.ROW_ACTIVE
+                    : (r % 2 == 0 ? ModUiTheme.ROW_EVEN : ModUiTheme.ROW_ODD);
+                graphics.fill(lx + 1, ry, rowRight, ry + NET_ROW_H, bg);
+                if (mouseX >= lx + 1 && mouseX < rowRight && mouseY >= ry && mouseY < ry + NET_ROW_H) {
+                    graphics.renderOutline(lx + 1, ry, rowRight - (lx + 1), NET_ROW_H, COLOR_ACCENT);
                 }
             }
+            RecordPlayerScreen.drawScrollbar(graphics, x + NET_SCROLL_X, ly + 1, NET_SCROLL_W, NET_LIST_H - 2,
+                boomboxFavorites.size(), NET_VISIBLE_ROWS, netScroll, draggingNetScroll, mouseX, mouseY);
         }
 
-        // Слоты: пластинка/альбом, инвентарь и хотбар.
+        // Слоты: пластинка/альбом, съёмная антенна, инвентарь и хотбар.
         for (Slot slot : menu.slots) {
             ModUiTheme.drawSlot(graphics, x + slot.x, y + slot.y);
         }
+        int antX = x + BoomboxMenu.ANTENNA_X - 1;
+        int antY = y + BoomboxMenu.ANTENNA_Y - 1;
+        graphics.renderOutline(antX, antY, 18, 18, menu.hasAntenna() ? COLOR_ACCENT : ModUiTheme.BRASS);
     }
 
     @Override
@@ -308,22 +360,22 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
 
         if (data == null) {
             graphics.drawString(font, clip(Component.translatable("gui.customdiscs.boombox.empty").getString(), 156),
-                textX, 22, COLOR_TEXT, false);
+                textX, 20, COLOR_TEXT, false);
             graphics.drawString(font, clip(Component.translatable("gui.customdiscs.boombox.empty.hint").getString(), 156),
-                textX, 34, COLOR_MUTED, false);
+                textX, 31, COLOR_MUTED, false);
         } else {
-            graphics.drawString(font, clip(data.title(), 156), textX, 20, COLOR_TEXT, false);
+            graphics.drawString(font, clip(data.title(), 156), textX, 18, COLOR_TEXT, false);
             graphics.drawString(font,
                 clip(data.artist().isBlank()
                     ? Component.translatable("gui.customdiscs.boombox.unknown_artist").getString()
                     : data.artist(), 156),
-                textX, 31, COLOR_MUTED, false);
+                textX, 29, COLOR_MUTED, false);
             String meta = trackMeta(data);
             if (playlist.size() > 1) {
                 int idx = isCurrent ? (ClientBoomboxController.currentIndex() + 1) : 1;
                 meta = meta + " • " + idx + "/" + playlist.size();
             }
-            graphics.drawString(font, clip(meta, 156), textX, 41, COLOR_MUTED, false);
+            graphics.drawString(font, clip(meta, 156), textX, 39, COLOR_MUTED, false);
         }
 
         int statusColor = COLOR_MUTED;
@@ -333,48 +385,49 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         } else if (isCurrent && ClientBoomboxController.hasPending()) {
             status = Component.translatable("gui.customdiscs.boombox.status.loading").getString();
             statusColor = COLOR_WARN;
-        } else if (isCurrent && ClientBoomboxController.isPausedDisc(playlist)) {
+        } else if (isCurrent && ClientBoomboxController.isPaused(data)) {
             status = Component.translatable("gui.customdiscs.boombox.status.paused").getString();
             statusColor = COLOR_WARN;
-        } else if (isCurrent && ClientBoomboxController.isPlayingDisc(playlist)) {
+        } else if (isCurrent && ClientBoomboxController.isPlaying(data)) {
             status = Component.translatable("gui.customdiscs.boombox.status.playing").getString();
             statusColor = COLOR_ACCENT;
         }
-        graphics.drawString(font, clip(status, 156), textX, 50, statusColor, false);
+        graphics.drawString(font, clip(status, 156), textX, 49, statusColor, false);
 
         graphics.drawString(font, Component.translatable(
                 "gui.customdiscs.boombox.volume", Math.round(ClientBoomboxController.volume() * 100.0f)
             ).getString(), 204, 37, COLOR_MUTED, false);
         if (networkTab) {
-            graphics.drawString(font, clip(boomboxNetStatus, 102), 186, 67, COLOR_MUTED, false);
-            int lx = 14, ly = 83, lw = 332, rowH = 13;
+            graphics.drawString(font, clip(boomboxNetStatus, 102), 186, 69, COLOR_MUTED, false);
             if (boomboxFavorites.isEmpty()) {
-                graphics.drawString(font, clip("Нажмите VK / Янд / YT / SC для загрузки избранного", lw - 8),
-                    lx + 4, ly + 26, COLOR_MUTED, false);
+                graphics.drawString(font, clip("Нажмите VK / Янд / YT / SC для загрузки избранного", NET_LIST_W - 16),
+                    NET_LIST_X + 4, NET_LIST_Y + 26, COLOR_MUTED, false);
             } else {
-                for (int r = 0; r < 5; r++) {
+                int durRight = NET_SCROLL_X - 4;
+                int maxLabelW = durRight - (NET_LIST_X + 4) - 32;
+                for (int r = 0; r < NET_VISIBLE_ROWS; r++) {
                     int idx = netScroll + r;
                     if (idx >= boomboxFavorites.size()) break;
                     TrackProviders.FavoriteTrack t = boomboxFavorites.get(idx);
-                    int ry = ly + r * rowH + 3;
+                    int ry = NET_LIST_Y + r * NET_ROW_H + 3;
                     String line = (idx + 1) + ". " + t.artist() + " — " + t.title();
-                    graphics.drawString(font, clip(line, lw - 38), lx + 4, ry, COLOR_TEXT, false);
+                    String dur = String.format(Locale.ROOT, "%d:%02d", t.durationSec() / 60, t.durationSec() % 60);
+                    graphics.drawString(font, clip(line, maxLabelW), NET_LIST_X + 4, ry,
+                        (isOnlinePlayingOnBoombox() && idx == boomboxFavIndex) ? COLOR_ACCENT : COLOR_TEXT, false);
+                    graphics.drawString(font, dur, durRight - font.width(dur), ry, COLOR_MUTED, false);
                 }
             }
             return;
         }
-        graphics.drawString(font, "EQ", 12, 151, COLOR_DIM, false);
-        graphics.drawString(font, clip(Component.translatable("gui.customdiscs.boombox.eq.hint").getString(), 328),
-            28, 151, COLOR_DIM, false);
 
-        // Пространство над сеткой инвентаря подсказывает, что происходит.
-        if (draggedBand >= 0 || isHoveringBand(mouseX - leftPos, mouseY - topPos) >= 0) {
-            int band = draggedBand >= 0 ? draggedBand : isHoveringBand(mouseX - leftPos, mouseY - topPos);
+        // Только активная полоса при наведении/перетаскивании — без лишней статичной подсказки!
+        int hoveredBand = draggedBand >= 0 ? draggedBand : isHoveringBand(mouseX - leftPos, mouseY - topPos);
+        if (hoveredBand >= 0) {
             EqualizerState eq = ClientBoomboxController.equalizer();
             graphics.drawString(font, String.format(Locale.ROOT, "%s: %+.0f %s",
-                    bandLabel(band), eq.gainDb(band),
+                    bandLabel(hoveredBand), eq.gainDb(hoveredBand),
                     Component.translatable("gui.customdiscs.boombox.db").getString()),
-                230, 151, COLOR_ACCENT, false);
+                12, 154, COLOR_ACCENT, false);
         }
     }
 
@@ -414,25 +467,35 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             }
 
             String label = EqualizerPresets.FREQUENCY_LABELS[band];
-            graphics.drawCenteredString(font, label, cx, topPos + 127, COLOR_MUTED);
+            graphics.drawCenteredString(font, label, cx, topPos + 129, COLOR_MUTED);
             String value = String.format(Locale.ROOT, "%+.0f", gain);
             int valueColor = enabled
                 ? (gain > 0 ? COLOR_ACCENT : gain < 0 ? COLOR_WARN : COLOR_TEXT)
                 : COLOR_DIM;
-            graphics.drawCenteredString(font, value, cx, topPos + 138, valueColor);
+            graphics.drawCenteredString(font, value, cx, topPos + 140, valueColor);
         }
     }
 
     private boolean renderTooltips(GuiGraphics graphics, int mouseX, int mouseY) {
-        int band = draggedBand >= 0 ? draggedBand : isHoveringBand(mouseX - leftPos, mouseY - topPos);
-        if (band >= 0) {
-            EqualizerState eq = ClientBoomboxController.equalizer();
-            String line = String.format(Locale.ROOT, "%s — %+.0f дБ",
-                bandLabelFull(band), eq.gainDb(band));
-            graphics.renderTooltip(font, font.split(Component.literal(line), 170), mouseX, mouseY);
+        int rx = mouseX - leftPos;
+        int ry = mouseY - topPos;
+        if (!menu.hasAntenna()
+            && rx >= BoomboxMenu.ANTENNA_X - 1 && rx <= BoomboxMenu.ANTENNA_X + 16
+            && ry >= BoomboxMenu.ANTENNA_Y - 1 && ry <= BoomboxMenu.ANTENNA_Y + 16) {
+            graphics.renderTooltip(font, Component.translatable("gui.customdiscs.antenna_slot"), mouseX, mouseY);
             return true;
         }
-        if (isHoveringVolume(mouseX - leftPos, mouseY - topPos)) {
+        if (!networkTab) {
+            int band = draggedBand >= 0 ? draggedBand : isHoveringBand(rx, ry);
+            if (band >= 0) {
+                EqualizerState eq = ClientBoomboxController.equalizer();
+                String line = String.format(Locale.ROOT, "%s — %+.0f дБ",
+                    bandLabelFull(band), eq.gainDb(band));
+                graphics.renderTooltip(font, font.split(Component.literal(line), 170), mouseX, mouseY);
+                return true;
+            }
+        }
+        if (isHoveringVolume(rx, ry)) {
             String line = Component.translatable("gui.customdiscs.boombox.volume.tip").getString();
             graphics.renderTooltip(font, font.split(Component.literal(line), 170), mouseX, mouseY);
             return true;
@@ -443,25 +506,33 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (button == 0) {
+            double rx = mouseX - leftPos;
+            double ry = mouseY - topPos;
             if (networkTab && menu.hasAntenna()) {
-                double rx = mouseX - leftPos;
-                double ry = mouseY - topPos;
-                if (rx >= 14 && rx <= 346 && ry >= 83 && ry < 83 + 5 * 13) {
-                    int idx = netScroll + (int) ((ry - 83) / 13);
+                if (boomboxFavorites.size() > NET_VISIBLE_ROWS
+                    && rx >= NET_SCROLL_X - 2 && rx <= NET_SCROLL_X + NET_SCROLL_W + 2
+                    && ry >= NET_LIST_Y && ry <= NET_LIST_Y + NET_LIST_H) {
+                    draggingNetScroll = true;
+                    applyNetScrollFromMouse(mouseY);
+                    return true;
+                }
+                if (rx >= NET_LIST_X && rx < NET_SCROLL_X - 2
+                    && ry >= NET_LIST_Y && ry < NET_LIST_Y + NET_LIST_H) {
+                    int idx = netScroll + (int) ((ry - NET_LIST_Y) / NET_ROW_H);
                     if (idx >= 0 && idx < boomboxFavorites.size()) {
                         streamFavoriteOnBoombox(idx);
                         return true;
                     }
                 }
             } else {
-                int band = isHoveringBand(mouseX - leftPos, mouseY - topPos);
+                int band = isHoveringBand(rx, ry);
                 if (band >= 0) {
                     draggedBand = band;
                     applyBandFromMouse(band, mouseY);
                     return true;
                 }
             }
-            if (isHoveringVolume(mouseX - leftPos, mouseY - topPos)) {
+            if (isHoveringVolume(rx, ry)) {
                 draggingVolume = true;
                 applyVolumeFromMouse(mouseX);
                 return true;
@@ -471,31 +542,18 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     private void streamFavoriteOnBoombox(int index) {
-        if (index < 0 || index >= boomboxFavorites.size()) return;
-        TrackProviders.FavoriteTrack track = boomboxFavorites.get(index);
-        boomboxNetStatus = "Загрузка: " + track.title();
-        Thread.ofVirtual().start(() -> {
-            try {
-                var resolved = TrackProviders.resolve(track.url(), TokenStore.load());
-                com.customdiscs.audio.PureJavaAudioDecoder.PreparedAudio prepared;
-                try (var in = resolved.audioStream()) {
-                    prepared = com.customdiscs.audio.PureJavaAudioDecoder.prepareRawForStorage(in, DiscTrackData.MAX_DURATION_SEC);
-                }
-                byte[] payload = com.customdiscs.audio.CoverArt.attach(prepared.vkraBytes(), resolved.artwork());
-                String sha = java.util.HexFormat.of().formatHex(
-                    java.security.MessageDigest.getInstance("SHA-256").digest(payload));
-                com.customdiscs.data.DiscCacheManager.clientCache().put(sha, payload);
-                DiscTrackData data = new DiscTrackData(sha, track.url(), resolved.source(),
-                    resolved.artist(), resolved.title(), prepared.durationSec(), resolved.labelColor());
-                net.minecraft.client.Minecraft.getInstance().execute(() -> {
-                    RecordPlayerScreen.stopStationStream();
-                    ClientBoomboxController.togglePlayback(List.of(data), menu.boomboxId());
-                    boomboxNetStatus = "Играет: " + data.title();
-                });
-            } catch (Exception e) {
-                boomboxNetStatus = "Ошибка: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
-            }
-        });
+        List<TrackProviders.FavoriteTrack> list = boomboxFavorites;
+        if (index < 0 || index >= list.size() || !menu.hasAntenna()) return;
+        TrackProviders.FavoriteTrack track = list.get(index);
+        TrackProviders.FavoriteTrack nextTrack = (index + 1 < list.size()) ? list.get(index + 1) : null;
+        boomboxFavIndex = index;
+        boomboxNetStatus = "Буферизация: " + track.title();
+
+        OnlineStreamEngine.playAsync(track, nextTrack, ready -> {
+            RecordPlayerScreen.stopStationStream();
+            ClientBoomboxController.startOnlineStream(ready.data(), ready.stream(), menu.boomboxId());
+            boomboxNetStatus = "Играет: " + ready.data().title();
+        }, errMsg -> boomboxNetStatus = "Ошибка: " + errMsg);
     }
 
     @Override
@@ -508,15 +566,20 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             applyVolumeFromMouse(mouseX);
             return true;
         }
+        if (draggingNetScroll && button == 0) {
+            applyNetScrollFromMouse(mouseY);
+            return true;
+        }
         return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
     }
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (button == 0 && (draggedBand >= 0 || draggingVolume)) {
+        if (button == 0 && (draggedBand >= 0 || draggingVolume || draggingNetScroll)) {
+            if (draggedBand >= 0 || draggingVolume) ClientBoomboxController.saveNow();
             draggedBand = -1;
             draggingVolume = false;
-            ClientBoomboxController.saveNow();
+            draggingNetScroll = false;
             return true;
         }
         return super.mouseReleased(mouseX, mouseY, button);
@@ -524,19 +587,31 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (networkTab && boomboxFavorites.size() > 5 && scrollY != 0.0) {
-            int max = Math.max(0, boomboxFavorites.size() - 5);
+        if (networkTab && boomboxFavorites.size() > NET_VISIBLE_ROWS && scrollY != 0.0) {
+            int max = Math.max(0, boomboxFavorites.size() - NET_VISIBLE_ROWS);
             netScroll = Math.max(0, Math.min(max, netScroll + (scrollY > 0 ? -1 : 1)));
             return true;
         }
-        int band = isHoveringBand(mouseX - leftPos, mouseY - topPos);
-        if (band >= 0 && scrollY != 0.0) {
-            EqualizerState eq = ClientBoomboxController.equalizer();
-            ClientBoomboxController.setBandGain(band,
-                eq.gainDb(band) + (scrollY > 0 ? 1 : -1));
-            return true;
+        if (!networkTab) {
+            int band = isHoveringBand(mouseX - leftPos, mouseY - topPos);
+            if (band >= 0 && scrollY != 0.0) {
+                EqualizerState eq = ClientBoomboxController.equalizer();
+                ClientBoomboxController.setBandGain(band,
+                    eq.gainDb(band) + (scrollY > 0 ? 1 : -1));
+                return true;
+            }
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    private void applyNetScrollFromMouse(double mouseY) {
+        int maxScroll = Math.max(0, boomboxFavorites.size() - NET_VISIBLE_ROWS);
+        if (maxScroll == 0) {
+            netScroll = 0;
+            return;
+        }
+        double ratio = Math.max(0.0, Math.min(1.0, (mouseY - (topPos + NET_LIST_Y + 4)) / Math.max(1.0, NET_LIST_H - 8)));
+        netScroll = (int) Math.round(ratio * maxScroll);
     }
 
     @Override
@@ -559,7 +634,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
 
     private int isHoveringBand(double relativeX, double relativeY) {
         if (relativeX < BANDS_LEFT || relativeX >= BANDS_RIGHT) return -1;
-        if (relativeY < 82 || relativeY > 148) return -1;
+        if (relativeY < 84 || relativeY > 150) return -1;
         double step = bandStep();
         int band = (int) Math.floor((relativeX - BANDS_LEFT) / step);
         return band >= 0 && band < EqualizerState.BAND_COUNT ? band : -1;

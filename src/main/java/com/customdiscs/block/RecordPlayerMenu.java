@@ -16,27 +16,30 @@ import net.minecraft.world.level.Level;
 import java.util.List;
 
 /**
- * Меню поставленной 1×2 музыкальной станции: слот под пластинку/альбом,
- * синхронизация BlockPos через ExtendedScreenHandlerType для управления блоком.
+ * Меню 2×2 музыкальной станции: слот под пластинку/альбом (DISC_SLOT)
+ * и отдельный съёмный слот под Антенну связи (ANTENNA_SLOT).
  */
 public final class RecordPlayerMenu extends AbstractContainerMenu {
     public static final int GUI_WIDTH = 360;
     public static final int GUI_HEIGHT = 244;
     public static final int DISC_SLOT = 0;
-    public static final int INV_START = 1;
-    public static final int HOTBAR_START = 28;
+    public static final int ANTENNA_SLOT = 1;
+    public static final int INV_START = 2;
+    public static final int HOTBAR_START = 29;
     public static final int DISC_X = 14;
-    public static final int DISC_Y = 26;
+    public static final int DISC_Y = 20;
+    public static final int ANTENNA_X = 14;
+    public static final int ANTENNA_Y = 42;
     public static final int INV_X = 99;
     public static final int INV_Y = 162;
     public static final int HOTBAR_Y = 220;
 
-    private final Container discContainer;
+    private final Container container;
     private final BlockPos blockPos;
 
     /** Клиентский конструктор для ExtendedScreenHandlerType. */
     public RecordPlayerMenu(int syncId, Inventory playerInventory, BlockPos pos) {
-        this(syncId, playerInventory, new SimpleContainer(1), pos);
+        this(syncId, playerInventory, new SimpleContainer(RecordPlayerBlockEntity.SLOT_COUNT), pos);
     }
 
     /** Серверный конструктор, привязанный к конкретному блоку в мире. */
@@ -44,15 +47,27 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
         this(syncId, playerInventory, (Container) blockEntity, blockEntity.getBlockPos());
     }
 
-    private RecordPlayerMenu(int syncId, Inventory playerInventory, Container discContainer, BlockPos blockPos) {
+    private RecordPlayerMenu(int syncId, Inventory playerInventory, Container container, BlockPos blockPos) {
         super(CustomDiscsMod.RECORD_PLAYER_MENU, syncId);
-        this.discContainer = discContainer;
+        this.container = container;
         this.blockPos = blockPos == null ? BlockPos.ZERO : blockPos;
 
-        addSlot(new Slot(discContainer, 0, DISC_X, DISC_Y) {
+        addSlot(new Slot(container, DISC_SLOT, DISC_X, DISC_Y) {
             @Override
             public boolean mayPlace(ItemStack stack) {
                 return BoomboxMenu.isPlayableItem(stack);
+            }
+
+            @Override
+            public int getMaxStackSize() {
+                return 1;
+            }
+        });
+
+        addSlot(new Slot(container, ANTENNA_SLOT, ANTENNA_X, ANTENNA_Y) {
+            @Override
+            public boolean mayPlace(ItemStack stack) {
+                return stack.is(CustomDiscsMod.RADIO_ANTENNA);
             }
 
             @Override
@@ -81,8 +96,13 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
         return level.getBlockEntity(blockPos) instanceof RecordPlayerBlockEntity be ? be : null;
     }
 
+    public boolean hasAntenna() {
+        ItemStack stack = container.getItem(ANTENNA_SLOT);
+        return !stack.isEmpty() && stack.is(CustomDiscsMod.RADIO_ANTENNA);
+    }
+
     public List<DiscTrackData> playlist() {
-        return BoomboxMenu.tracksOf(discContainer.getItem(0));
+        return BoomboxMenu.tracksOf(container.getItem(DISC_SLOT));
     }
 
     public DiscTrackData discData() {
@@ -91,7 +111,7 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
     }
 
     public ItemStack insertedItem() {
-        return discContainer.getItem(0);
+        return container.getItem(DISC_SLOT);
     }
 
     @Override
@@ -101,14 +121,16 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
         ItemStack stack = slot.getItem();
         ItemStack copy = stack.copy();
 
-        if (index == DISC_SLOT) {
+        if (index == DISC_SLOT || index == ANTENNA_SLOT) {
             if (!moveItemStackTo(stack, INV_START, slots.size(), true)) return ItemStack.EMPTY;
+        } else if (stack.is(CustomDiscsMod.RADIO_ANTENNA)) {
+            if (!moveItemStackTo(stack, ANTENNA_SLOT, ANTENNA_SLOT + 1, false)) return ItemStack.EMPTY;
+        } else if (BoomboxMenu.isPlayableItem(stack)) {
+            if (!moveItemStackTo(stack, DISC_SLOT, DISC_SLOT + 1, false)) return ItemStack.EMPTY;
         } else {
-            if (!BoomboxMenu.isPlayableItem(stack)
-                || !moveItemStackTo(stack, DISC_SLOT, DISC_SLOT + 1, false)) {
-                return ItemStack.EMPTY;
-            }
+            return ItemStack.EMPTY;
         }
+
         if (stack.isEmpty()) slot.setByPlayer(ItemStack.EMPTY);
         else slot.setChanged();
         return copy;
@@ -116,7 +138,7 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(Player player) {
-        if (discContainer instanceof RecordPlayerBlockEntity be) {
+        if (container instanceof RecordPlayerBlockEntity be) {
             return Container.stillValidBlockEntity(be, player);
         }
         return true;

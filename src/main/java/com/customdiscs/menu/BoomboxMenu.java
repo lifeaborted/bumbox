@@ -10,8 +10,6 @@ import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.inventory.ContainerData;
-import net.minecraft.world.inventory.SimpleContainerData;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemContainerContents;
@@ -19,28 +17,28 @@ import net.minecraft.world.item.component.ItemContainerContents;
 import java.util.List;
 
 /**
- * Меню бумбокса: один слот под записанную пластинку (одиночную или
- * многотрековую) либо под альбом с пластинками, плюс инвентарь игрока.
- * Точный предмет хранится в DataComponents.CONTAINER, а плоский список треков
- * дублируется в BOOMBOX_TRACK / BOOMBOX_PLAYLIST для рендера и фонового звука.
+ * Меню бумбокса: слот под пластинку/альбом (DISC_SLOT) и съёмный слот под
+ * Антенну связи (ANTENNA_SLOT), плюс инвентарь игрока.
  */
 public final class BoomboxMenu extends AbstractContainerMenu {
     public static final int GUI_WIDTH = 360;
     public static final int GUI_HEIGHT = 250;
     public static final int DISC_SLOT = 0;
-    public static final int INV_START = 1;
-    public static final int HOTBAR_START = 28;
+    public static final int ANTENNA_SLOT = 1;
+    public static final int INV_START = 2;
+    public static final int HOTBAR_START = 29;
     public static final int INV_X = 99;
     public static final int INV_Y = 164;
     public static final int HOTBAR_Y = 226;
     public static final int DISC_X = 11;
-    public static final int DISC_Y = 20;
+    public static final int DISC_Y = 18;
+    public static final int ANTENNA_X = 11;
+    public static final int ANTENNA_Y = 38;
 
     private final Player owner;
     private final String boomboxId;
     private ItemStack sourceStack;
-    private final Container discContainer;
-    private final ContainerData syncData;
+    private final Container container;
 
     /** Конструктор, который вызывает MenuType на клиенте и сервере. */
     public BoomboxMenu(int syncId, Inventory playerInventory) {
@@ -54,11 +52,8 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         this.sourceStack = sourceStack == null ? ItemStack.EMPTY : sourceStack;
         String id = this.sourceStack.get(CustomDiscsMod.BOOMBOX_ID);
         this.boomboxId = id == null ? "" : id;
-        this.syncData = new SimpleContainerData(1);
-        this.syncData.set(0, Boolean.TRUE.equals(this.sourceStack.get(CustomDiscsMod.HAS_ANTENNA)) ? 1 : 0);
-        addDataSlots(this.syncData);
 
-        this.discContainer = new SimpleContainer(1) {
+        this.container = new SimpleContainer(2) {
             @Override
             public void setChanged() {
                 super.setChanged();
@@ -66,29 +61,47 @@ public final class BoomboxMenu extends AbstractContainerMenu {
             }
         };
 
+        // Восстановление слота пластинки/альбома
         ItemContainerContents saved = this.sourceStack.get(DataComponents.CONTAINER);
         if (saved != null) {
             ItemStack restored = saved.copyOne();
             if (isPlayableItem(restored)) {
-                this.discContainer.setItem(0, restored);
+                this.container.setItem(DISC_SLOT, restored);
             }
         }
-        if (this.discContainer.getItem(0).isEmpty()) {
+        if (this.container.getItem(DISC_SLOT).isEmpty()) {
             List<DiscTrackData> storedPlaylist = this.sourceStack.get(CustomDiscsMod.BOOMBOX_PLAYLIST);
             if (storedPlaylist != null && !storedPlaylist.isEmpty()) {
-                this.discContainer.setItem(0, RecordedDiscItem.fromTracks(storedPlaylist));
+                this.container.setItem(DISC_SLOT, RecordedDiscItem.fromTracks(storedPlaylist));
             } else {
                 DiscTrackData stored = this.sourceStack.get(CustomDiscsMod.BOOMBOX_TRACK);
                 if (stored != null) {
-                    this.discContainer.setItem(0, recordedDisc(stored));
+                    this.container.setItem(DISC_SLOT, recordedDisc(stored));
                 }
             }
         }
 
-        addSlot(new Slot(discContainer, 0, DISC_X, DISC_Y) {
+        // Восстановление съёмного слота антенны из HAS_ANTENNA
+        if (Boolean.TRUE.equals(this.sourceStack.get(CustomDiscsMod.HAS_ANTENNA))) {
+            this.container.setItem(ANTENNA_SLOT, new ItemStack(CustomDiscsMod.RADIO_ANTENNA));
+        }
+
+        addSlot(new Slot(container, DISC_SLOT, DISC_X, DISC_Y) {
             @Override
             public boolean mayPlace(ItemStack stack) {
                 return isPlayableItem(stack);
+            }
+
+            @Override
+            public int getMaxStackSize() {
+                return 1;
+            }
+        });
+
+        addSlot(new Slot(container, ANTENNA_SLOT, ANTENNA_X, ANTENNA_Y) {
+            @Override
+            public boolean mayPlace(ItemStack stack) {
+                return stack.is(CustomDiscsMod.RADIO_ANTENNA);
             }
 
             @Override
@@ -139,12 +152,13 @@ public final class BoomboxMenu extends AbstractContainerMenu {
     }
 
     public boolean hasAntenna() {
-        return syncData.get(0) != 0;
+        ItemStack ant = container.getItem(ANTENNA_SLOT);
+        return !ant.isEmpty() && ant.is(CustomDiscsMod.RADIO_ANTENNA);
     }
 
     /** Все треки текущей пластинки или альбома в слоте (пустой список — слот пуст). */
     public List<DiscTrackData> playlist() {
-        return tracksOf(discContainer.getItem(0));
+        return tracksOf(container.getItem(DISC_SLOT));
     }
 
     /** Первый трек текущей пластинки/альбома в слоте (null — слот пуст). */
@@ -164,7 +178,7 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         ItemStack current = findCurrentStack();
         if (current.isEmpty()) return;
 
-        ItemStack slotItem = discContainer.getItem(0);
+        ItemStack slotItem = container.getItem(DISC_SLOT);
         List<DiscTrackData> tracks = tracksOf(slotItem);
         if (slotItem.isEmpty() || tracks.isEmpty()) {
             current.remove(DataComponents.CONTAINER);
@@ -179,6 +193,12 @@ public final class BoomboxMenu extends AbstractContainerMenu {
             } else {
                 current.remove(CustomDiscsMod.BOOMBOX_PLAYLIST);
             }
+        }
+
+        if (hasAntenna()) {
+            current.set(CustomDiscsMod.HAS_ANTENNA, true);
+        } else {
+            current.remove(CustomDiscsMod.HAS_ANTENNA);
         }
         owner.getInventory().setChanged();
     }
@@ -216,13 +236,14 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         ItemStack stack = slot.getItem();
         ItemStack copy = stack.copy();
 
-        if (index == DISC_SLOT) {
+        if (index == DISC_SLOT || index == ANTENNA_SLOT) {
             if (!moveItemStackTo(stack, INV_START, slots.size(), true)) return ItemStack.EMPTY;
+        } else if (stack.is(CustomDiscsMod.RADIO_ANTENNA)) {
+            if (!moveItemStackTo(stack, ANTENNA_SLOT, ANTENNA_SLOT + 1, false)) return ItemStack.EMPTY;
+        } else if (isPlayableItem(stack)) {
+            if (!moveItemStackTo(stack, DISC_SLOT, DISC_SLOT + 1, false)) return ItemStack.EMPTY;
         } else {
-            if (!isPlayableItem(stack)
-                || !moveItemStackTo(stack, DISC_SLOT, DISC_SLOT + 1, false)) {
-                return ItemStack.EMPTY;
-            }
+            return ItemStack.EMPTY;
         }
         if (stack.isEmpty()) slot.setByPlayer(ItemStack.EMPTY);
         else slot.setChanged();

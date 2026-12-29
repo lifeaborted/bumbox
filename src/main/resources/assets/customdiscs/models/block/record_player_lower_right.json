@@ -1,0 +1,123 @@
+{
+  "credit": "Custom Discs - 2x2 Retro-Modern Music Station (Lower Right: Controls & Right Woofer)",
+  "textures": {
+    "particle": "customdiscs:block/record_player_side",
+    "front": "customdiscs:block/record_player_lower_right_front",
+    "back": "customdiscs:block/record_player_back",
+    "top": "customdiscs:block/record_player_top_left",
+    "side": "customdiscs:block/record_player_side",
+    "bottom": "customdiscs:block/record_player_bottom",
+    "gold": "customdiscs:block/record_player_gold",
+    "frame": "customdiscs:block/record_player_frame"
+  },
+  "elements": [
+    {
+      "from": [0.5, 0.5, 0.5],
+      "to": [16, 16, 15.5],
+      "faces": {
+        "north": { "texture": "#front", "uv": [0, 0, 16, 16] },
+        "south": { "texture": "#back", "uv": [0, 0, 16, 16] },
+        "west":  { "texture": "#side", "uv": [0, 0, 16, 16] },
+        "up":    { "texture": "#top", "uv": [0, 0, 16, 16] },
+        "down":  { "texture": "#bottom", "uv": [0, 0, 16, 16] }
+      }
+    },
+    {
+      "from": [1.0, 0, 1.2],
+      "to": [4.0, 0.5, 4.2],
+      "faces": {
+        "north": { "texture": "#frame" },
+        "south": { "texture": "#frame" },
+        "east":  { "texture": "#frame" },
+        "west":  { "texture": "#frame" },
+        "down":  { "texture": "#bottom" }
+      }
+    },
+    {
+      "from": [1.0, 0, 11.8],
+      "to": [4.0, 0.5, 14.8],
+      "faces": {
+        "north": { "texture": "#frame" },
+        "south": { "texture": "#frame" },
+        "east":  { "texture": "#frame" },
+        "west":  { "texture": "#frame" },
+        "down":  { "texture": "#bottom" }
+      }
+    },
+    {
+      "from": [14.5, 0, 1.5],
+      "to": [16, 0.5, 14.5],
+      "faces": {
+        "north": { "texture": "#frame" },
+        "south": { "texture": "#frame" },
+        "west":  { "texture": "#frame" },
+        "down":  { "texture": "#bottom" }
+      }
+    },
+    {
+      "from": [2.8, 11.0, 0.0],
+      "to": [5.2, 13.4, 0.5],
+      "faces": {
+        "north": { "texture": "#frame" },
+        "east":  { "texture": "#gold" },
+        "west":  { "texture": "#gold" },
+        "up":    { "texture": "#gold" },
+        "down":  { "texture": "#gold" }
+      }
+    },
+    {
+      "from": [3.2, 11.4, -0.3],
+      "to": [4.8, 13.0, 0.0],
+      "faces": {
+        "north": { "texture": "#frame" },
+        "east":  { "texture": "#frame" },
+        "west":  { "texture": "#frame" },
+        "up":    { "texture": "#frame" },
+        "down":  { "texture": "#frame" }
+      }
+    },
+    {
+      "from": [1.8, 8.8, 0.0],
+      "to": [2.6, 9.8, 0.5],
+      "faces": {
+        "north": { "texture": "#gold" },
+        "east":  { "texture": "#gold" },
+        "west":  { "texture": "#gold" },
+        "up":    { "texture": "#gold" },
+        "down":  { "texture": "#gold" }
+      }
+    },
+    {
+      "from": [3.2, 8.8, 0.0],
+      "to": [4.0, 9.8, 0.5],
+      "faces": {
+        "north": { "texture": "#gold" },
+        "east":  { "texture": "#gold" },
+        "west":  { "texture": "#gold" },
+        "up":    { "texture": "#gold" },
+        "down":  { "texture": "#gold" }
+      }
+    },
+    {
+      "from": [4.6, 8.8, 0.0],
+      "to": [5.4, 9.8, 0.5],
+      "faces": {
+        "north": { "texture": "#gold" },
+        "east":  { "texture": "#gold" },
+        "west":  { "texture": "#gold" },
+        "up":    { "texture": "#gold" },
+        "down":  { "texture": "#gold" }
+      }
+    },
+    {
+      "from": [0.5, 15.3, 0.25],
+      "to": [16, 16.0, 0.5],
+      "faces": {
+        "north": { "texture": "#gold" },
+        "west":  { "texture": "#gold" },
+        "up":    { "texture": "#gold" },
+        "down":  { "texture": "#gold" }
+      }
+    }
+  ]
+}

@@ -314,6 +314,20 @@ public final class ClientBoomboxController {
         RadioHud.startBoombox(data, sound, 0L);
     }
 
+    public static void startOnlineStream(DiscTrackData data, StreamingAudioStream stream, String boomboxId) {
+        initialize();
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || data == null || stream == null) return;
+        stopActive();
+        BoomboxSoundInstance sound = new BoomboxSoundInstance(() -> stream, ClientBoomboxController::equalizer);
+        sound.setPersonal();
+        sound.setBoomboxVolume(volume);
+        String resolvedId = boomboxId == null ? "" : boomboxId;
+        session = new Session(data, sound, List.of(data), 0, resolvedId);
+        mc.getSoundManager().play(sound);
+        RadioHud.startBoombox(data, sound, 0L);
+    }
+
     public static void stopActive() {
         pending = null;
         RadioHud.stopBoombox();
@@ -462,6 +476,15 @@ public final class ClientBoomboxController {
 
     private static boolean isMatchingBoombox(ItemStack stack, String boomboxId, List<DiscTrackData> playlist) {
         if (stack.isEmpty() || !stack.is(CustomDiscsMod.BOOMBOX)) return false;
+        // Онлайн-стриминг на бумбоксе требует наличия вставленной антенны
+        if (!playlist.isEmpty() && playlist.get(0).sha256().startsWith("stream:")) {
+            if (!Boolean.TRUE.equals(stack.get(CustomDiscsMod.HAS_ANTENNA))) return false;
+            String storedId = stack.get(CustomDiscsMod.BOOMBOX_ID);
+            if (boomboxId != null && !boomboxId.isEmpty() && storedId != null && !storedId.isEmpty()) {
+                return boomboxId.equals(storedId);
+            }
+            return true;
+        }
         String storedId = stack.get(CustomDiscsMod.BOOMBOX_ID);
         if (boomboxId != null && !boomboxId.isEmpty() && storedId != null && !storedId.isEmpty()) {
             return boomboxId.equals(storedId);
@@ -484,6 +507,7 @@ public final class ClientBoomboxController {
     }
 
     public static void handleDisconnect() {
+        OnlineStreamEngine.cancelAll();
         com.customdiscs.ui.RecordPlayerScreen.stopStationStream();
         stopActive();
         saveNow();

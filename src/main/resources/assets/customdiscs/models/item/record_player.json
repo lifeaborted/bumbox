@@ -1,27 +1,59 @@
 {
-  "parent": "customdiscs:block/record_player_upper",
-  "display": {
-    "gui": {
-      "rotation": [25, 225, 0],
-      "translation": [0, 0, 0],
-      "scale": [0.62, 0.62, 0.62]
+  "credit": "Custom Discs - Retro-Modern Music Station Item Preview (2x2 Mini Silhouette)",
+  "parent": "minecraft:block/block",
+  "textures": {
+    "particle": "customdiscs:block/record_player_side",
+    "front": "customdiscs:block/record_player_front",
+    "back": "customdiscs:block/record_player_back",
+    "top": "customdiscs:block/record_player_top",
+    "side": "customdiscs:block/record_player_side",
+    "bottom": "customdiscs:block/record_player_bottom",
+    "gold": "customdiscs:block/record_player_gold",
+    "frame": "customdiscs:block/record_player_frame",
+    "screen": "customdiscs:block/record_player_screen_bg"
+  },
+  "elements": [
+    {
+      "from": [1, 0, 2],
+      "to": [15, 7.5, 14],
+      "faces": {
+        "north": { "texture": "#front", "uv": [0, 0, 16, 16] },
+        "south": { "texture": "#back", "uv": [0, 0, 16, 16] },
+        "east":  { "texture": "#side", "uv": [0, 0, 16, 16] },
+        "west":  { "texture": "#side", "uv": [0, 0, 16, 16] },
+        "up":    { "texture": "#top", "uv": [0, 0, 16, 16] },
+        "down":  { "texture": "#bottom", "uv": [0, 0, 16, 16] }
+      }
     },
-    "ground": {
-      "translation": [0, 2, 0],
-      "scale": [0.35, 0.35, 0.35]
+    {
+      "from": [1, 7.5, 3],
+      "to": [15, 15.5, 14],
+      "faces": {
+        "north": { "texture": "#frame" },
+        "south": { "texture": "#back", "uv": [0, 0, 16, 16] },
+        "east":  { "texture": "#side", "uv": [0, 0, 16, 16] },
+        "west":  { "texture": "#side", "uv": [0, 0, 16, 16] },
+        "up":    { "texture": "#top", "uv": [0, 0, 16, 16] },
+        "down":  { "texture": "#bottom", "uv": [0, 0, 16, 16] }
+      }
     },
-    "fixed": {
-      "scale": [0.55, 0.55, 0.55]
+    {
+      "from": [2, 8.5, 2.3],
+      "to": [14, 14.5, 3.1],
+      "faces": {
+        "north": { "texture": "#gold" },
+        "east":  { "texture": "#gold" },
+        "west":  { "texture": "#gold" },
+        "up":    { "texture": "#gold" },
+        "down":  { "texture": "#gold" }
+      }
     },
-    "thirdperson_righthand": {
-      "rotation": [75, 45, 0],
-      "translation": [0, 2.5, 0],
-      "scale": [0.38, 0.38, 0.38]
-    },
-    "firstperson_righthand": {
-      "rotation": [0, 45, 0],
-      "translation": [0, 0, 0],
-      "scale": [0.4, 0.4, 0.4]
+    {
+      "from": [2.8, 9.3, 2.2],
+      "to": [13.2, 13.7, 2.35],
+      "faces": {
+        "north": { "texture": "#screen" }
+      }
     }
-  }
+  ]
 }

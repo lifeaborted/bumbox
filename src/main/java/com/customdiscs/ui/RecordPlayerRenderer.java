@@ -18,31 +18,36 @@ import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
- * Рендерит живой OLED-дисплей на верхнем блоке 1×2 музыкальной станции:
- * обложка альбома, название/артист, прогресс-бар, ближайшая очередь UP NEXT (3 трека)
- * и анимированные бирюзовые полосы эквалайзера. При наличии антенны рисует её наверху.
+ * Рендерит широкий 2×1 OLED-дисплей на верхних блоках 2×2 музыкальной станции:
+ * - Левый дисплей: крупная обложка, название/артист (с прокруткой), статус,
+ *   прогресс-бар с таймером и живые столбики эквалайзера;
+ * - Правый дисплей: очередь UP NEXT с абсолютной нумерацией от начала списка и
+ *   плавной горизонтальной прокруткой длинных названий без обрезки многоточием;
+ * - При вставленной антенне рисует 3D-антенну в едином ретро-модерн стиле на крыше.
  */
 public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPlayerBlockEntity> {
-    // Окно экрана внутри латунной рамки модели record_player_upper.json (на y = 1..2):
-    // x = 2.2..13.8 (ширина 11.6/16), y = 1 + 2.5/16 .. 1 + 13.5/16 (высота 11.0/16), z = 1.30/16
-    private static final float SCREEN_W_PX = 116.0f;
-    private static final float SCREEN_H_PX = 110.0f;
-    private static final float PX_SCALE = (11.6f / 16.0f) / SCREEN_W_PX;
+    // Общее окно экрана по ширине UPPER_LEFT + UPPER_RIGHT:
+    // x = +13.8/16 .. -13.8/16 (ширина 27.6/16), y = 1+2.0/16 .. 1+13.4/16 (высота 11.4/16), z = 1.86/16
+    private static final float SCREEN_W_PX = 276.0f;
+    private static final float SCREEN_H_PX = 114.0f;
+    private static final float PX_SCALE = (27.6f / 16.0f) / SCREEN_W_PX;
     private static final float ORIGIN_X = 13.8f / 16.0f;
-    private static final float ORIGIN_Y = 1.0f + 13.5f / 16.0f;
-    private static final float ORIGIN_Z = 1.28f / 16.0f;
+    private static final float ORIGIN_Y = 1.0f + 13.4f / 16.0f;
+    private static final float ORIGIN_Z = 1.86f / 16.0f;
 
     private static final int OLED_BG = 0xFF0A1118;
+    private static final int PANEL_ALT = 0xFF0F1822;
     private static final int CYAN = 0xFF45D4C6;
     private static final int CYAN_DIM = 0xFF1C464D;
     private static final int BRASS = 0xFFE0B45C;
     private static final int WHITE = 0xFFF2F6FA;
-    private static final int MUTED = 0xFF8E9AA8;
-    private static final int DIVIDER = 0xFF20303E;
+    private static final int MUTED = 0xFF93A1B0;
+    private static final int DIM = 0xFF5D6B7A;
+    private static final int DIVIDER = 0xFF233646;
 
     private static ResourceLocation whiteTexture;
 
@@ -56,40 +61,56 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
     @Override
     public void render(RecordPlayerBlockEntity be, float partialTick, PoseStack poses,
                        MultiBufferSource buffers, int light, int overlay) {
+        if (be.getLevel() == null || !be.getBlockState().hasProperty(RecordPlayerBlock.FACING)) return;
+        Direction facing = be.getBlockState().getValue(RecordPlayerBlock.FACING);
+        // Не рисуем висящий в воздухе экран или антенну, если верхние блоки 2×2 отсутствуют
+        if (!RecordPlayerBlock.isStructureComplete(be.getLevel(), be.getBlockPos(), facing)) return;
+
         ensureWhiteTexture();
         poses.pushPose();
         poses.translate(0.5f, 0.0f, 0.5f);
-        Direction facing = be.getBlockState().hasProperty(RecordPlayerBlock.FACING)
-            ? be.getBlockState().getValue(RecordPlayerBlock.FACING) : Direction.NORTH;
         poses.mulPose(Axis.YP.rotationDegrees(180.0f - facing.toYRot()));
         poses.translate(-0.5f, 0.0f, -0.5f);
 
-        // 1. 3D-антенна на крыше верхнего блока, если установлена
-        if (be.hasAntenna()) {
-            renderAntenna(poses.last(), buffers, light, overlay);
-        }
-
-        // 2. Сборка данных для OLED-экрана (приоритет онлайн-стриму этой станции, иначе диск/альбом)
+        // 1. Сборка данных для левого и правого дисплеев
         DiscTrackData current = be.trackData();
         boolean isPlaying = be.isPlaying() && !be.isPaused();
+        boolean isPaused = be.isPaused();
+        boolean isOnline = false;
+        int currentTrackNum = current != null ? (be.trackIndex() + 1) : 0;
+        int totalTracks = be.playlist().size();
+        int elapsedSec = 0;
+        int totalSec = current != null ? Math.max(1, current.durationSec()) : 0;
         float progress = 0.0f;
-        List<String> upNext = new ArrayList<>();
+        List<RecordPlayerBlockEntity.QueueEntry> upNext;
 
         DiscTrackData online = RecordPlayerScreen.activeStreamDataFor(be.getBlockPos());
-        if (online != null) {
+        if (online != null && be.hasAntenna()) {
+            isOnline = true;
             current = online;
             isPlaying = RecordPlayerScreen.isOnlineStreamPlaying();
+            isPaused = RecordPlayerScreen.isOnlineStreamPaused();
             progress = RecordPlayerScreen.onlineProgress();
-            upNext = RecordPlayerScreen.onlineUpcomingTitles(3);
-        } else if (current != null) {
-            int dur = Math.max(1, current.durationSec());
-            progress = Math.max(0.0f, Math.min(1.0f, (be.ticksPlayed() / 20.0f) / dur));
-            for (DiscTrackData u : be.upcomingTracks(3)) {
-                upNext.add(u.title().isBlank() ? u.displayName() : u.title());
+            totalSec = Math.max(1, online.durationSec());
+            elapsedSec = Math.min(totalSec, Math.round(totalSec * progress));
+            currentTrackNum = RecordPlayerScreen.activeOnlineTrackNumber();
+            totalTracks = RecordPlayerScreen.onlineQueueSize();
+            upNext = RecordPlayerScreen.onlineUpcomingEntries(5);
+        } else {
+            if (current != null) {
+                totalSec = Math.max(1, current.durationSec());
+                elapsedSec = (int) Math.min(totalSec, be.ticksPlayed() / 20L);
+                progress = Math.max(0.0f, Math.min(1.0f, (be.ticksPlayed() / 20.0f) / totalSec));
             }
+            upNext = be.upcomingEntries(5);
         }
 
-        // 3. Рисуем OLED-экран в локальной 2D-системе (0..116 × 0..110, +X вправо, +Y вниз)
+        // 2. 3D-антенна на крыше правого верхнего блока (строго в стиле станции!)
+        if (be.hasAntenna()) {
+            renderRetroAntenna(poses.last(), buffers, light, overlay, isOnline && isPlaying);
+        }
+
+        // 3. Широкий 2×1 OLED-дисплей (276×114 px, односторонний, полностью закрыт корпусом сзади)
         poses.pushPose();
         poses.translate(ORIGIN_X, ORIGIN_Y, ORIGIN_Z);
         poses.mulPose(Axis.YP.rotationDegrees(180.0f));
@@ -98,71 +119,134 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         int fullBright = LightTexture.FULL_BRIGHT;
         PoseStack.Pose screenPose = poses.last();
         VertexConsumer quad = buffers.getBuffer(RenderType.entitySolid(whiteTexture));
-
-        // Фон экрана
-        rect(quad, screenPose, fullBright, overlay, 0, 0, SCREEN_W_PX, SCREEN_H_PX, 0.0f, OLED_BG);
-        // Разделительная полоса
-        rect(quad, screenPose, fullBright, overlay, 4, 44, SCREEN_W_PX - 4, 45, 0.02f, DIVIDER);
-
-        // Индикатор антенны в правом верхнем углу
-        if (be.hasAntenna()) {
-            rect(quad, screenPose, fullBright, overlay, SCREEN_W_PX - 9, 4, SCREEN_W_PX - 4, 7, 0.02f, CYAN);
-        }
-
-        // Прогресс-бар
-        float barX0 = 42, barX1 = 111, barY0 = 34, barY1 = 38;
-        rect(quad, screenPose, fullBright, overlay, barX0, barY0, barX1, barY1, 0.02f, CYAN_DIM);
-        if (progress > 0.005f) {
-            rect(quad, screenPose, fullBright, overlay, barX0, barY0, barX0 + (barX1 - barX0) * progress, barY1, 0.04f, CYAN);
-        }
-
-        // Живые столбики мини-эквалайзера слева и справа от очереди (как на рендере!)
         long timeMs = System.currentTimeMillis();
-        for (int i = 0; i < 4; i++) {
-            float waveL = isPlaying ? (0.25f + 0.75f * (float) Math.abs(Math.sin(timeMs * 0.006 + i * 1.15))) : 0.15f;
-            float waveR = isPlaying ? (0.25f + 0.75f * (float) Math.abs(Math.cos(timeMs * 0.0055 + i * 1.3))) : 0.15f;
-            float hL = 18.0f * waveL;
-            float hR = 18.0f * waveR;
-            float lx = 4 + i * 3.5f;
-            float rx = SCREEN_W_PX - 17 + i * 3.5f;
-            rect(quad, screenPose, fullBright, overlay, lx, 104 - hL, lx + 2.5f, 104, 0.02f, CYAN);
-            rect(quad, screenPose, fullBright, overlay, rx, 104 - hR, rx + 2.5f, 104, 0.02f, CYAN);
-        }
 
-        // Обложка слева сверху (34×34)
+        // Основной фон + вертикальный разделитель левой и правой секций
+        rect(quad, screenPose, fullBright, overlay, 0, 0, SCREEN_W_PX, SCREEN_H_PX, 0.0f, OLED_BG);
+        rect(quad, screenPose, fullBright, overlay, 137, 5, 139, SCREEN_H_PX - 5, 0.02f, DIVIDER);
+
+        // Верхняя полоска заголовков на обоих экранах
+        rect(quad, screenPose, fullBright, overlay, 4, 16, 133, 17, 0.02f, DIVIDER);
+        rect(quad, screenPose, fullBright, overlay, 143, 16, SCREEN_W_PX - 4, 17, 0.02f, DIVIDER);
+
+        // === ЛЕВАЯ СЕКЦИЯ (0..136): обложка + инфо + прогресс-бар + эквалайзер ===
+        // Рамка обложки (52×52)
+        rect(quad, screenPose, fullBright, overlay, 6, 22, 60, 76, 0.02f, DIVIDER);
         ResourceLocation cover = current == null ? null : RecordPlayerCoverTextures.coverFor(current);
-        if (cover != null) {
-            VertexConsumer cov = buffers.getBuffer(RenderType.entityCutoutNoCull(cover));
-            texturedRect(cov, screenPose, fullBright, overlay, 5, 6, 39, 40, 0.04f);
-        } else {
-            int discCol = current != null ? (0xFF000000 | current.labelColor()) : 0xFF1F2A36;
-            rect(quad, screenPose, fullBright, overlay, 5, 6, 39, 40, 0.02f, 0xFF141B24);
-            rect(quad, screenPose, fullBright, overlay, 12, 13, 32, 33, 0.04f, discCol);
-            rect(quad, screenPose, fullBright, overlay, 19, 20, 25, 26, 0.06f, OLED_BG);
+        if (cover == null) {
+            int discCol = current != null ? (0xFF000000 | current.labelColor()) : 0xFF22303E;
+            rect(quad, screenPose, fullBright, overlay, 7, 23, 59, 75, 0.03f, 0xFF141D27);
+            rect(quad, screenPose, fullBright, overlay, 18, 34, 48, 64, 0.04f, discCol);
+            rect(quad, screenPose, fullBright, overlay, 29, 45, 37, 53, 0.05f, OLED_BG);
         }
 
-        // Текст (название, артист, UP NEXT + 3 трека)
+        // Индикатор состояния (точка) в шапке левой секции
+        rect(quad, screenPose, fullBright, overlay, 6, 6, 10, 10, 0.02f,
+            isPlaying ? CYAN : (isPaused ? BRASS : DIM));
+        if (be.hasAntenna()) {
+            // 3 мини-полоски уровня сигнала антенны
+            rect(quad, screenPose, fullBright, overlay, 121, 10, 123, 12, 0.02f, CYAN);
+            rect(quad, screenPose, fullBright, overlay, 125, 8, 127, 12, 0.02f, CYAN);
+            rect(quad, screenPose, fullBright, overlay, 129, 5, 131, 12, 0.02f, isOnline ? CYAN : BRASS);
+        }
+
+        // Мини-эквалайзер под текстом справа от обложки (64..131, y=54..75)
+        for (int i = 0; i < 12; i++) {
+            float wave = isPlaying
+                ? (0.18f + 0.82f * (float) Math.abs(Math.sin(timeMs * 0.0058 + i * 0.85) * Math.cos(timeMs * 0.0031 + i * 0.4)))
+                : 0.12f;
+            float bh = 18.0f * wave;
+            float bx = 65 + i * 5.5f;
+            rect(quad, screenPose, fullBright, overlay, bx, 74 - bh, bx + 3.8f, 74, 0.02f, i >= 9 ? BRASS : CYAN);
+        }
+
+        // Широкий прогресс-бар внизу левой секции (x=6..131, y=94..100)
+        float barX0 = 6, barX1 = 131, barY0 = 95, barY1 = 100;
+        rect(quad, screenPose, fullBright, overlay, barX0, barY0, barX1, barY1, 0.02f, CYAN_DIM);
+        if (progress > 0.003f) {
+            float fillEnd = barX0 + (barX1 - barX0) * progress;
+            rect(quad, screenPose, fullBright, overlay, barX0, barY0, fillEnd, barY1, 0.04f, CYAN);
+            rect(quad, screenPose, fullBright, overlay,
+                Math.max(barX0, fillEnd - 2), barY0 - 1.5f, Math.min(barX1, fillEnd + 1.5f), barY1 + 1.5f,
+                0.05f, WHITE);
+        }
+
+        // === ПРАВАЯ СЕКЦИЯ (142..272): чередующиеся строки списка очереди ===
+        for (int i = 0; i < 5; i++) {
+            float ry = 22 + i * 17.5f;
+            rect(quad, screenPose, fullBright, overlay, 143, ry, SCREEN_W_PX - 5, ry + 15.0f, 0.02f,
+                i == 0 ? 0xFF13242E : PANEL_ALT);
+            if (i == 0 && !upNext.isEmpty()) {
+                rect(quad, screenPose, fullBright, overlay, 143, ry, 145, ry + 15.0f, 0.03f, CYAN);
+            }
+        }
+
+        // Обложка — СТРОГО entityCutout (с backface culling, НЕ NoCull!), чтобы сзади никогда не просвечивала!
+        if (cover != null) {
+            VertexConsumer cov = buffers.getBuffer(RenderType.entityCutout(cover));
+            texturedRect(cov, screenPose, fullBright, overlay, 7, 23, 59, 75, 0.04f);
+        }
+
+        // === ТЕКСТ ЛЕВОЙ И ПРАВОЙ СЕКЦИЙ ===
         Font font = Minecraft.getInstance().font;
         poses.pushPose();
         poses.translate(0, 0, 0.08f);
+
+        // Шапка левой секции
+        String modeLabel = isPlaying ? "PLAY" : (isPaused ? "PAUSE" : "READY");
         if (current != null) {
-            drawScaledText(font, poses, buffers, clip(font, current.title(), 78), 42, 7, 0.85f, WHITE, fullBright);
-            String artist = current.artist().isBlank() ? current.source().toUpperCase() : current.artist();
-            drawScaledText(font, poses, buffers, clip(font, artist, 84), 42, 18, 0.72f, MUTED, fullBright);
-            String status = isPlaying ? "▶ PLAY" : (be.isPaused() ? "II PAUSE" : "■ READY");
-            drawScaledText(font, poses, buffers, status, 42, 26, 0.62f, CYAN, fullBright);
+            modeLabel = modeLabel + " • " + current.source().toUpperCase(Locale.ROOT);
+        }
+        drawScaledText(font, poses, buffers, modeLabel, 14, 5.5f, 0.72f, isPlaying ? CYAN : BRASS, fullBright);
+
+        if (current != null) {
+            // Название и артист справа от обложки (доступная ширина 67 px при масштабе 0.80 -> ~83 px шрифта)
+            String titleScroll = marqueeText(font, current.title(), 80, timeMs, 0);
+            drawScaledText(font, poses, buffers, titleScroll, 65, 24, 0.80f, WHITE, fullBright);
+
+            String artistRaw = current.artist().isBlank() ? current.source().toUpperCase(Locale.ROOT) : current.artist();
+            String artistScroll = marqueeText(font, artistRaw, 92, timeMs, 1);
+            drawScaledText(font, poses, buffers, artistScroll, 65, 36, 0.70f, MUTED, fullBright);
+
+            // Номер трека и таймер над прогресс-баром
+            String posBadge = totalTracks > 0 ? ("#" + currentTrackNum + " / " + totalTracks) : "#1";
+            drawScaledText(font, poses, buffers, posBadge, 6, 83, 0.68f, BRASS, fullBright);
+
+            String clock = formatTime(elapsedSec) + " / " + formatTime(totalSec);
+            float clockW = font.width(clock) * 0.68f;
+            drawScaledText(font, poses, buffers, clock, 131 - clockW, 83, 0.68f, MUTED, fullBright);
         } else {
-            drawScaledText(font, poses, buffers, "CUSTOM DISCS", 42, 11, 0.78f, BRASS, fullBright);
-            drawScaledText(font, poses, buffers, be.hasAntenna() ? "ONLINE READY" : "NO DISC", 42, 22, 0.68f, MUTED, fullBright);
+            drawScaledText(font, poses, buffers, "CUSTOM DISCS", 65, 28, 0.78f, BRASS, fullBright);
+            drawScaledText(font, poses, buffers, be.hasAntenna() ? "ONLINE READY" : "NO DISC", 65, 42, 0.68f, MUTED, fullBright);
+            drawScaledText(font, poses, buffers, "0:00 / 0:00", 6, 83, 0.68f, DIM, fullBright);
         }
 
-        drawScaledText(font, poses, buffers, "UP NEXT", 37, 48, 0.76f, BRASS, fullBright);
+        // Шапка правой секции: ОЧЕРЕДЬ (UP NEXT)
+        drawScaledText(font, poses, buffers, "UP NEXT", 145, 5.5f, 0.75f, BRASS, fullBright);
+        if (totalTracks > 0) {
+            String qCount = currentTrackNum + "/" + totalTracks;
+            float qw = font.width(qCount) * 0.68f;
+            drawScaledText(font, poses, buffers, qCount, SCREEN_W_PX - 6 - qw, 5.5f, 0.68f, MUTED, fullBright);
+        }
+
+        // Список следующих треков с абсолютной нумерацией от начала очереди и прокруткой длинных названий!
         if (upNext.isEmpty()) {
-            drawScaledText(font, poses, buffers, "—", 55, 66, 0.75f, MUTED, fullBright);
+            drawScaledText(font, poses, buffers, "Очередь пуста", 174, 58, 0.72f, DIM, fullBright);
         } else {
-            for (int i = 0; i < Math.min(3, upNext.size()); i++) {
-                String line = (i + 1) + ". " + clip(font, upNext.get(i), 102);
-                drawScaledText(font, poses, buffers, line, 21, 61 + i * 13, 0.68f, i == 0 ? WHITE : MUTED, fullBright);
+            float textScale = 0.72f;
+            int maxTitlePx = Math.round(102.0f / textScale); // место под название после номера
+            for (int i = 0; i < Math.min(5, upNext.size()); i++) {
+                RecordPlayerBlockEntity.QueueEntry entry = upNext.get(i);
+                float ry = 25.5f + i * 17.5f;
+                String numStr = entry.number() + ".";
+                int numColor = i == 0 ? CYAN : BRASS;
+                int titleColor = i == 0 ? WHITE : MUTED;
+
+                drawScaledText(font, poses, buffers, numStr, 148, ry, textScale, numColor, fullBright);
+                float numOffset = Math.max(18.0f, font.width(numStr) * textScale + 4.0f);
+                int availFontPx = Math.max(40, Math.round((SCREEN_W_PX - 8 - (148 + numOffset)) / textScale));
+                String scrolled = marqueeText(font, entry.title(), Math.min(maxTitlePx + 24, availFontPx), timeMs, i + 2);
+                drawScaledText(font, poses, buffers, scrolled, 148 + numOffset, ry, textScale, titleColor, fullBright);
             }
         }
         poses.popPose();
@@ -171,29 +255,81 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         poses.popPose(); // blockPose
     }
 
-    private static void renderAntenna(PoseStack.Pose pose, MultiBufferSource buffers, int light, int overlay) {
+    /**
+     * Плавная горизонтальная прокрутка (marquee) длинного текста без обрезки многоточием:
+     * держит паузу в начале, затем плавно прокручивает строку по кругу в пределах maxFontPx.
+     */
+    public static String marqueeText(Font font, String text, int maxFontPx, long timeMs, int seed) {
+        if (text == null || text.isEmpty()) return "";
+        if (font.width(text) <= maxFontPx) return text;
+
+        String separator = "   •   ";
+        String loop = text + separator + text;
+        int cycleChars = text.length() + separator.length();
+        // ~1.8с пауза в начале, затем шаг ~180мс на символ (~5.5 симв/с)
+        int pauseSteps = 10;
+        long totalSteps = cycleChars + pauseSteps;
+        long step = ((timeMs / 180L) + seed * 3L) % totalSteps;
+        int charOffset = step < pauseSteps ? 0 : (int) (step - pauseSteps);
+        if (charOffset >= cycleChars) charOffset = 0;
+
+        String shifted = loop.substring(charOffset);
+        return font.plainSubstrByWidth(shifted, maxFontPx);
+    }
+
+    private static String formatTime(int sec) {
+        int s = Math.max(0, sec);
+        return (s / 60) + ":" + String.format(Locale.ROOT, "%02d", s % 60);
+    }
+
+    /**
+     * 3D-антенна в стиле ретро-модерн станции: тёмно-графитовое основание, медное кольцо,
+     * телескопическая мачта, горизонтальный диполь с медными колпачками и бирюзовый маяк.
+     * Стоит плотно на крыше UPPER_RIGHT (без зазора и не висит в воздухе).
+     */
+    private static void renderRetroAntenna(PoseStack.Pose pose, MultiBufferSource buffers,
+                                           int light, int overlay, boolean streamingActive) {
         VertexConsumer solid = buffers.getBuffer(RenderType.entitySolid(whiteTexture));
-        // Железная база на крыше (y = 2.0 .. 2.06)
-        drawBox(solid, pose, light, overlay, 11.2f / 16f, 2.0f, 11.2f / 16f, 14.0f / 16f, 2.06f, 14.0f / 16f, 0xFF5C626E);
-        // Медный стержень (y = 2.06 .. 2.40)
-        drawBox(solid, pose, light, overlay, 12.25f / 16f, 2.06f, 12.25f / 16f, 12.95f / 16f, 2.40f, 12.95f / 16f, 0xFFC6724A);
-        // Светящийся аметистовый кристалл на вершине
-        drawBox(solid, pose, LightTexture.FULL_BRIGHT, overlay, 12.0f / 16f, 2.40f, 12.0f / 16f, 13.2f / 16f, 2.50f, 13.2f / 16f, 0xFFB870F8);
+        // Координаты на крыше UPPER_RIGHT: x ∈ [-15/16 .. -1/16], y = 2.0, z ∈ [3/16 .. 15/16]
+        float cx = -11.0f / 16.0f;
+        float cz = 11.5f / 16.0f;
+
+        // 1. Тёмно-графитовый постамент, слегка утопленный в крышу (y = 1.99 .. 2.06)
+        drawBox(solid, pose, light, overlay, cx - 2.2f / 16f, 1.99f, cz - 2.2f / 16f,
+            cx + 2.2f / 16f, 2.06f, cz + 2.2f / 16f, 0xFF3A3840);
+        // 2. Медно-латунное зажимное кольцо (y = 2.06 .. 2.11)
+        drawBox(solid, pose, light, overlay, cx - 1.4f / 16f, 2.06f, cz - 1.4f / 16f,
+            cx + 1.4f / 16f, 2.11f, cz + 1.4f / 16f, 0xFFC8924C);
+        // 3. Нижняя секция мачты из тёмной стали (y = 2.11 .. 2.31)
+        drawBox(solid, pose, light, overlay, cx - 0.65f / 16f, 2.11f, cz - 0.65f / 16f,
+            cx + 0.65f / 16f, 2.31f, cz + 0.65f / 16f, 0xFF5A5964);
+        // 4. Среднее латунное кольцо-муфта (y = 2.30 .. 2.34)
+        drawBox(solid, pose, light, overlay, cx - 1.0f / 16f, 2.30f, cz - 1.0f / 16f,
+            cx + 1.0f / 16f, 2.34f, cz + 1.0f / 16f, 0xFFE0B45C);
+        // 5. Верхняя тонкая телескопическая секция (y = 2.34 .. 2.54)
+        drawBox(solid, pose, light, overlay, cx - 0.45f / 16f, 2.34f, cz - 0.45f / 16f,
+            cx + 0.45f / 16f, 2.54f, cz + 0.45f / 16f, 0xFF8C8D98);
+        // 6. Горизонтальный диполь (перекладина + медные наконечники)
+        drawBox(solid, pose, light, overlay, cx - 3.6f / 16f, 2.42f, cz - 0.35f / 16f,
+            cx + 3.6f / 16f, 2.46f, cz + 0.35f / 16f, 0xFF54535E);
+        drawBox(solid, pose, light, overlay, cx - 4.1f / 16f, 2.40f, cz - 0.55f / 16f,
+            cx - 3.5f / 16f, 2.50f, cz + 0.55f / 16f, 0xFFD49D56);
+        drawBox(solid, pose, light, overlay, cx + 3.5f / 16f, 2.40f, cz - 0.55f / 16f,
+            cx + 4.1f / 16f, 2.50f, cz + 0.55f / 16f, 0xFFD49D56);
+        // 7. Светящийся бирюзовый/латунный маячок-приёмник на вершине (y = 2.54 .. 2.61)
+        int beaconColor = streamingActive ? CYAN : BRASS;
+        drawBox(solid, pose, LightTexture.FULL_BRIGHT, overlay, cx - 0.75f / 16f, 2.54f, cz - 0.75f / 16f,
+            cx + 0.75f / 16f, 2.61f, cz + 0.75f / 16f, beaconColor);
     }
 
     private static void drawScaledText(Font font, PoseStack poses, MultiBufferSource buffers,
                                        String text, float x, float y, float scale, int color, int light) {
+        if (text == null || text.isEmpty()) return;
         poses.pushPose();
         poses.translate(x, y, 0.0f);
         poses.scale(scale, scale, 1.0f);
         font.drawInBatch(text, 0, 0, color, false, poses.last().pose(), buffers, Font.DisplayMode.NORMAL, 0, light);
         poses.popPose();
-    }
-
-    private static String clip(Font font, String s, int maxPx) {
-        if (s == null) return "";
-        if (font.width(s) <= maxPx) return s;
-        return font.plainSubstrByWidth(s, Math.max(0, maxPx - font.width("…"))) + "…";
     }
 
     private static void ensureWhiteTexture() {

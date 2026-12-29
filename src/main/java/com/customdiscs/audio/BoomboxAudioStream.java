@@ -15,7 +15,7 @@ import java.util.function.Supplier;
  * снимка; обновление ползунка не требует перезапуска трека.
  */
 public final class BoomboxAudioStream implements AudioStream {
-    private final AdpcmAudioStream source;
+    private final PcmAudioSource source;
     private final TenBandEqualizer equalizer;
     private final Supplier<EqualizerState> stateSupplier;
     private long appliedRevision = Long.MIN_VALUE;
@@ -27,7 +27,11 @@ public final class BoomboxAudioStream implements AudioStream {
 
     public BoomboxAudioStream(Path path, long startTicksOffset, Supplier<EqualizerState> stateSupplier)
             throws IOException {
-        this.source = new AdpcmAudioStream(path, startTicksOffset);
+        this(new AdpcmAudioStream(path, startTicksOffset), stateSupplier);
+    }
+
+    public BoomboxAudioStream(PcmAudioSource source, Supplier<EqualizerState> stateSupplier) {
+        this.source = source;
         AudioFormat format = source.getFormat();
         this.equalizer = new TenBandEqualizer(
             Math.round(format.getSampleRate()), format.getChannels()

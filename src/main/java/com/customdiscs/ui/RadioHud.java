@@ -175,6 +175,22 @@ public final class RadioHud {
         if (next != current) select(next, now);
         if (current == null || mc.options.hideGui || mc.getDebugOverlay().showDebugScreen()) return;
 
+        // Если обложка онлайн-трека догрузилась в фоне чуть позже старта звука — подхватываем сразу
+        if (!textured) {
+            byte[] lateRgb = current.coverSupplier().get();
+            if (lateRgb != null && lateRgb.length == CoverArt.SIDE * CoverArt.SIDE * 3) {
+                int n = CoverArt.SIDE;
+                NativeImage image = new NativeImage(n, n, false);
+                for (int i = 0; i < n * n; i++) {
+                    int p = i * 3;
+                    image.setPixelRGBA(i % n, i / n,
+                        0xff000000 | (lateRgb[p] & 255) | ((lateRgb[p + 1] & 255) << 8) | ((lateRgb[p + 2] & 255) << 16));
+                }
+                Minecraft.getInstance().getTextureManager().register(ART, new DynamicTexture(image));
+                textured = true;
+            }
+        }
+
         var d = current.data();
         double age = Math.max(0, now - opened) / 20.0;
         boolean paused = current.pausedSupplier().getAsBoolean();

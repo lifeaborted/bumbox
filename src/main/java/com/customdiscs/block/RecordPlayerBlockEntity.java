@@ -5,6 +5,7 @@ import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.menu.BoomboxMenu;
 import com.customdiscs.network.DiscNetworking;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.NonNullList;
 import net.minecraft.nbt.CompoundTag;
@@ -30,18 +31,22 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Поставленная в мире 1×2 музыкальная станция: принимает пластинки (одиночные
- * и многотрековые) и альбомы, поддерживает Pause/Prev/Next/Shuffle/Repeat и
- * апгрейд сетевой антенной (hasAntenna).
+ * 2×2 музыкальная станция: хранит слот пластинки/альбома (DISC_SLOT) и съёмный
+ * слот сетевой антенны (ANTENNA_SLOT), управляет воспроизведением и синхронизирует
+ * состояние для широкого 3D OLED-экрана и 3D-антенны.
  */
 public final class RecordPlayerBlockEntity extends BlockEntity implements Container {
     public static final int DISC_SLOT = 0;
+    public static final int ANTENNA_SLOT = 1;
+    public static final int SLOT_COUNT = 2;
     private static final double AUDIO_RADIUS = 64.0;
     private static final Random RANDOM = new Random();
 
-    private final NonNullList<ItemStack> items = NonNullList.withSize(1, ItemStack.EMPTY);
+    public record QueueEntry(int number, String title) {}
+
+    private final NonNullList<ItemStack> items = NonNullList.withSize(SLOT_COUNT, ItemStack.EMPTY);
     private final Set<UUID> listeners = new HashSet<>();
-    private boolean hasAntenna;
+    private boolean structureChecked;
     private boolean playing;
     private boolean paused;
     private boolean shuffle;
@@ -64,11 +69,11 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
         return list.get(safe);
     }
 
-    /** Ближайшие count треков после текущего для OLED-дисплея станции. */
-    public List<DiscTrackData> upcomingTracks(int count) {
+    /** Ближайшие count треков после текущего с абсолютной 1-based нумерацией от начала очереди. */
+    public List<QueueEntry> upcomingEntries(int count) {
         List<DiscTrackData> list = playlist();
         if (list.size() <= 1 || count <= 0) return List.of();
-        List<DiscTrackData> out = new ArrayList<>();
+        List<QueueEntry> out = new ArrayList<>();
         int start = Math.max(0, Math.min(list.size() - 1, trackIndex));
         for (int i = 1; i <= count; i++) {
             int idx = start + i;
@@ -77,18 +82,16 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
                 idx %= list.size();
                 if (idx == start) break;
             }
-            out.add(list.get(idx));
+            DiscTrackData t = list.get(idx);
+            String label = t.title().isBlank() ? t.displayName() : (t.artist().isBlank() ? t.title() : (t.artist() + " — " + t.title()));
+            out.add(new QueueEntry(idx + 1, label));
         }
         return out;
     }
 
-    public boolean hasAntenna() { return hasAntenna; }
-
-    public void setHasAntenna(boolean value) {
-        if (this.hasAntenna != value) {
-            this.hasAntenna = value;
-            setChanged();
-        }
+    public boolean hasAntenna() {
+        ItemStack stack = items.get(ANTENNA_SLOT);
+        return !stack.isEmpty() && stack.is(CustomDiscsMod.RADIO_ANTENNA);
     }
 
     public boolean isPlaying() { return playing; }
@@ -161,50 +164,58 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
     }
 
     @Override
-    public int getContainerSize() { return 1; }
+    public int getContainerSize() { return SLOT_COUNT; }
 
     @Override
-    public boolean isEmpty() { return items.get(DISC_SLOT).isEmpty(); }
+    public boolean isEmpty() {
+        return items.get(DISC_SLOT).isEmpty() && items.get(ANTENNA_SLOT).isEmpty();
+    }
 
     @Override
     public ItemStack getItem(int slot) {
-        return slot == DISC_SLOT ? items.get(slot) : ItemStack.EMPTY;
+        return (slot >= 0 && slot < SLOT_COUNT) ? items.get(slot) : ItemStack.EMPTY;
     }
 
     @Override
     public ItemStack removeItem(int slot, int amount) {
-        if (slot != DISC_SLOT || amount <= 0) return ItemStack.EMPTY;
-        ItemStack current = items.get(DISC_SLOT);
+        if (slot < 0 || slot >= SLOT_COUNT || amount <= 0) return ItemStack.EMPTY;
+        ItemStack current = items.get(slot);
         if (current.isEmpty()) return ItemStack.EMPTY;
         ItemStack removed = current.split(Math.min(amount, current.getCount()));
-        if (current.isEmpty()) items.set(DISC_SLOT, ItemStack.EMPTY);
-        contentChanged();
+        if (current.isEmpty()) items.set(slot, ItemStack.EMPTY);
+        if (slot == DISC_SLOT) contentChanged();
+        else setChanged();
         return removed;
     }
 
     @Override
     public ItemStack removeItemNoUpdate(int slot) {
-        if (slot != DISC_SLOT) return ItemStack.EMPTY;
-        ItemStack removed = items.get(DISC_SLOT);
-        items.set(DISC_SLOT, ItemStack.EMPTY);
+        if (slot < 0 || slot >= SLOT_COUNT) return ItemStack.EMPTY;
+        ItemStack removed = items.get(slot);
+        items.set(slot, ItemStack.EMPTY);
         return removed;
     }
 
     @Override
     public void setItem(int slot, ItemStack stack) {
-        if (slot != DISC_SLOT) return;
-        ItemStack old = items.get(DISC_SLOT);
+        if (slot < 0 || slot >= SLOT_COUNT) return;
+        ItemStack old = items.get(slot);
         ItemStack next = stack.isEmpty() ? ItemStack.EMPTY : stack.copyWithCount(1);
         if (ItemStack.isSameItemSameComponents(old, next)) return;
-        items.set(DISC_SLOT, next);
-        contentChanged();
+        items.set(slot, next);
+        if (slot == DISC_SLOT) contentChanged();
+        else setChanged();
     }
 
     @Override
     public void clearContent() {
-        if (items.get(DISC_SLOT).isEmpty()) return;
+        boolean hadDisc = !items.get(DISC_SLOT).isEmpty();
+        boolean hadAnt = !items.get(ANTENNA_SLOT).isEmpty();
+        if (!hadDisc && !hadAnt) return;
         items.set(DISC_SLOT, ItemStack.EMPTY);
-        contentChanged();
+        items.set(ANTENNA_SLOT, ItemStack.EMPTY);
+        if (hadDisc) contentChanged();
+        else setChanged();
     }
 
     @Override
@@ -229,9 +240,38 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
         setChanged();
     }
 
+    private void ensureLegacyStructure(ServerLevel serverLevel, BlockPos pos, BlockState state) {
+        if (structureChecked) return;
+        structureChecked = true;
+        if (!state.hasProperty(RecordPlayerBlock.FACING) || !state.hasProperty(RecordPlayerBlock.PART)) return;
+        if (state.getValue(RecordPlayerBlock.PART) != RecordPlayerBlock.StationPart.LOWER_LEFT) return;
+        Direction facing = state.getValue(RecordPlayerBlock.FACING);
+        if (RecordPlayerBlock.isStructureComplete(serverLevel, pos, facing)) return;
+        // Если старый мир загрузил 1×1 или 1×2 станцию и соседние клетки свободны — достраиваем до 2×2
+        for (RecordPlayerBlock.StationPart part : RecordPlayerBlock.StationPart.values()) {
+            if (part == RecordPlayerBlock.StationPart.LOWER_LEFT) continue;
+            BlockPos p = RecordPlayerBlock.partPos(pos, facing, part);
+            BlockState existing = serverLevel.getBlockState(p);
+            if (!existing.isAir() && !existing.is(CustomDiscsMod.RECORD_PLAYER_BLOCK)) {
+                return;
+            }
+        }
+        int flags = Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE;
+        for (RecordPlayerBlock.StationPart part : RecordPlayerBlock.StationPart.values()) {
+            if (part == RecordPlayerBlock.StationPart.LOWER_LEFT) continue;
+            BlockPos p = RecordPlayerBlock.partPos(pos, facing, part);
+            serverLevel.setBlock(p, state.setValue(RecordPlayerBlock.PART, part), flags);
+        }
+        for (RecordPlayerBlock.StationPart part : RecordPlayerBlock.StationPart.values()) {
+            serverLevel.blockUpdated(RecordPlayerBlock.partPos(pos, facing, part), state.getBlock());
+        }
+    }
+
     public static void serverTick(Level level, BlockPos pos, BlockState state,
                                   RecordPlayerBlockEntity be) {
-        if (!(level instanceof ServerLevel serverLevel) || !be.playing || be.paused) return;
+        if (!(level instanceof ServerLevel serverLevel)) return;
+        be.ensureLegacyStructure(serverLevel, pos, state);
+        if (!be.playing || be.paused) return;
         List<DiscTrackData> list = be.playlist();
         if (list.isEmpty()) {
             be.stopPlayback();
@@ -290,7 +330,6 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
             }
         }
         be.ticksPlayed++;
-        // Синхронизируем прогресс-бар на 3D OLED-экране раз в секунду
         if (be.ticksPlayed % 20L == 0L) {
             be.setChanged();
         }
@@ -319,14 +358,12 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
 
     public void dropContents() {
         if (level == null || level.isClientSide) return;
-        ItemStack stack = items.get(DISC_SLOT);
-        if (!stack.isEmpty()) {
-            Block.popResource(level, worldPosition, stack.copy());
-            items.set(DISC_SLOT, ItemStack.EMPTY);
-        }
-        if (hasAntenna) {
-            Block.popResource(level, worldPosition, new ItemStack(CustomDiscsMod.RADIO_ANTENNA));
-            hasAntenna = false;
+        for (int i = 0; i < SLOT_COUNT; i++) {
+            ItemStack stack = items.get(i);
+            if (!stack.isEmpty()) {
+                Block.popResource(level, worldPosition, stack.copy());
+                items.set(i, ItemStack.EMPTY);
+            }
         }
     }
 
@@ -348,7 +385,7 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
         ContainerHelper.saveAllItems(tag, items, registries);
-        tag.putBoolean("HasAntenna", hasAntenna);
+        tag.putBoolean("HasAntenna", hasAntenna());
         tag.putBoolean("Playing", playing);
         tag.putBoolean("Paused", paused);
         tag.putBoolean("Shuffle", shuffle);
@@ -360,8 +397,13 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
+        items.set(DISC_SLOT, ItemStack.EMPTY);
+        items.set(ANTENNA_SLOT, ItemStack.EMPTY);
         ContainerHelper.loadAllItems(tag, items, registries);
-        hasAntenna = tag.getBoolean("HasAntenna");
+        // Миграция со старой версии, где антенна хранилась только boolean-флагом HasAntenna
+        if (items.get(ANTENNA_SLOT).isEmpty() && tag.getBoolean("HasAntenna")) {
+            items.set(ANTENNA_SLOT, new ItemStack(CustomDiscsMod.RADIO_ANTENNA));
+        }
         paused = tag.getBoolean("Paused");
         shuffle = tag.getBoolean("Shuffle");
         repeat = tag.getBoolean("Repeat");

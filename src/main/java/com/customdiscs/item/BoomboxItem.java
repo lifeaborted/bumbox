@@ -74,6 +74,10 @@ public final class BoomboxItem extends Item {
                 lines.add(Component.translatable("tooltip.customdiscs.album.header", discCount, discCount)
                     .withStyle(ChatFormatting.GRAY));
             }
+            if (Boolean.TRUE.equals(stack.get(CustomDiscsMod.HAS_ANTENNA))) {
+                lines.add(Component.translatable("tooltip.customdiscs.antenna.badge")
+                    .withStyle(ChatFormatting.GOLD));
+            }
             lines.add(Component.translatable("tooltip.customdiscs.boombox").withStyle(ChatFormatting.AQUA));
             return;
         }

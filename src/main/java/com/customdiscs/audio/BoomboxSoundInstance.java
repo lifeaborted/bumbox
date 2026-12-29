@@ -16,20 +16,25 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.valueproviders.ConstantFloat;
 import net.minecraft.world.entity.player.Player;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
 
 /**
- * Звук переносного бумбокса: пока лежит в инвентаре — привязан к игроку (relative=true),
- * при выбрасывании на землю — становится 3D-источником звука в точке лежащего ItemEntity.
+ * Звук переносного бумбокса и онлайн-стрима станции: пока лежит в инвентаре — привязан
+ * к игроку (relative=true), при выбрасывании на землю — 3D-источник звука в точке ItemEntity.
  */
 public final class BoomboxSoundInstance extends AbstractSoundInstance implements TickableSoundInstance {
+    @FunctionalInterface
+    public interface SourceFactory {
+        PcmAudioSource open() throws IOException;
+    }
+
     private static final ResourceLocation STREAM_ID =
         ResourceLocation.fromNamespaceAndPath(CustomDiscsMod.MOD_ID, "boombox_stream");
 
-    private final Path audioFile;
-    private final long startTicksOffset;
+    private final SourceFactory sourceFactory;
     private final Supplier<EqualizerState> stateSupplier;
     private volatile BoomboxAudioStream decoded;
     private volatile boolean paused;
@@ -39,9 +44,12 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
     public BoomboxSoundInstance(Path audioFile, long startTicksOffset,
                                 Supplier<EqualizerState> stateSupplier,
                                 double x, double y, double z) {
+        this(() -> new AdpcmAudioStream(audioFile, Math.max(0L, startTicksOffset)), stateSupplier);
+    }
+
+    public BoomboxSoundInstance(SourceFactory sourceFactory, Supplier<EqualizerState> stateSupplier) {
         super(STREAM_ID, SoundSource.RECORDS, SoundInstance.createUnseededRandom());
-        this.audioFile = audioFile;
-        this.startTicksOffset = Math.max(0L, startTicksOffset);
+        this.sourceFactory = sourceFactory;
         this.stateSupplier = stateSupplier;
         this.x = 0.0;
         this.y = 0.0;
@@ -143,8 +151,8 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
     public CompletableFuture<AudioStream> openAudioStream() {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                BoomboxAudioStream stream =
-                    new BoomboxAudioStream(audioFile, startTicksOffset, stateSupplier);
+                PcmAudioSource src = sourceFactory.open();
+                BoomboxAudioStream stream = new BoomboxAudioStream(src, stateSupplier);
                 stream.setPaused(paused);
                 this.decoded = stream;
                 return stream;

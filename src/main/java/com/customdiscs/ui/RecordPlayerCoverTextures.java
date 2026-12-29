@@ -23,9 +23,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Отдельный кэш обложек только для блочного проигрывателя. Не трогает
- * CoverRenderer бумбокса и возвращает null, если у трека нет встроенной
- * обложки: тогда рендерер рисует стеклянную панель.
+ * Кэш обложек для 3D OLED-экрана музыкальной станции. Поддерживает как
+ * кэшированные VKRA-файлы пластинок, так и прямую загрузку BufferedImage
+ * из памяти для мгновенного онлайн-стриминга.
  */
 public final class RecordPlayerCoverTextures {
     private static final Map<String, ResourceLocation> COVERS = new HashMap<>();
@@ -50,6 +50,21 @@ public final class RecordPlayerCoverTextures {
         if (old != null) Minecraft.getInstance().getTextureManager().release(old);
     }
 
+    /** Регистрирует обложку онлайн-трека напрямую на render thread из BufferedImage. */
+    public static void registerMemoryCover(String key, BufferedImage square) {
+        if (key == null || key.isBlank() || square == null) return;
+        NativeImage image = toNativeImage(square, 256);
+        Minecraft.getInstance().execute(() -> {
+            NO_COVER.remove(key);
+            REQUESTED.remove(key);
+            ResourceLocation old = COVERS.remove(key);
+            if (old != null) Minecraft.getInstance().getTextureManager().release(old);
+            ResourceLocation id = Minecraft.getInstance().getTextureManager()
+                .register("customdiscs_record_player_cover", new DynamicTexture(image));
+            COVERS.put(key, id);
+        });
+    }
+
     public static ResourceLocation coverFor(DiscTrackData data) {
         if (data == null || data.sha256() == null || data.sha256().isBlank()) return null;
         String hash = data.sha256();
@@ -68,14 +83,43 @@ public final class RecordPlayerCoverTextures {
             return loaded;
         }
 
-        if (hash.length() == 64) {
+        if (hash.length() == 64 && !hash.startsWith("stream:")) {
             if (REQUESTED.add(hash) && Minecraft.getInstance().getConnection() != null) {
                 ClientPlayNetworking.send(new DiscNetworking.RequestAudioC2S(hash));
             }
-        } else {
-            NO_COVER.add(hash);
         }
         return null;
+    }
+
+    private static NativeImage toNativeImage(BufferedImage decoded, int maxSide) {
+        int side = Math.clamp(Math.min(Math.min(decoded.getWidth(), decoded.getHeight()), maxSide), 1, maxSide);
+        BufferedImage scaled = decoded;
+        if (decoded.getWidth() != side || decoded.getHeight() != side) {
+            scaled = new BufferedImage(side, side, BufferedImage.TYPE_INT_RGB);
+            var graphics = scaled.createGraphics();
+            try {
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                    decoded.getWidth() > side
+                        ? RenderingHints.VALUE_INTERPOLATION_BICUBIC
+                        : RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                graphics.setRenderingHint(RenderingHints.KEY_RENDERING,
+                    RenderingHints.VALUE_RENDER_QUALITY);
+                graphics.drawImage(decoded, 0, 0, side, side, null);
+            } finally {
+                graphics.dispose();
+            }
+        }
+        NativeImage image = new NativeImage(side, side, false);
+        for (int y = 0; y < side; y++) {
+            for (int x = 0; x < side; x++) {
+                int argb = scaled.getRGB(x, y);
+                int r = (argb >> 16) & 255;
+                int g = (argb >> 8) & 255;
+                int b = argb & 255;
+                image.setPixelRGBA(x, y, 0xFF000000 | (b << 16) | (g << 8) | r);
+            }
+        }
+        return image;
     }
 
     private static ResourceLocation readCover(Path path) {
@@ -84,33 +128,7 @@ public final class RecordPlayerCoverTextures {
             if (hiRes != null) {
                 BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(hiRes.jpegBytes()));
                 if (decoded != null) {
-                    int side = Math.clamp(Math.min(hiRes.srcSide(), 256), 1, 256);
-                    BufferedImage scaled = decoded;
-                    if (decoded.getWidth() != side || decoded.getHeight() != side) {
-                        scaled = new BufferedImage(side, side, BufferedImage.TYPE_INT_RGB);
-                        var graphics = scaled.createGraphics();
-                        try {
-                            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-                                decoded.getWidth() > side
-                                    ? RenderingHints.VALUE_INTERPOLATION_BICUBIC
-                                    : RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                            graphics.setRenderingHint(RenderingHints.KEY_RENDERING,
-                                RenderingHints.VALUE_RENDER_QUALITY);
-                            graphics.drawImage(decoded, 0, 0, side, side, null);
-                        } finally {
-                            graphics.dispose();
-                        }
-                    }
-                    NativeImage image = new NativeImage(side, side, false);
-                    for (int y = 0; y < side; y++) {
-                        for (int x = 0; x < side; x++) {
-                            int argb = scaled.getRGB(x, y);
-                            int r = (argb >> 16) & 255;
-                            int g = (argb >> 8) & 255;
-                            int b = argb & 255;
-                            image.setPixelRGBA(x, y, 0xFF000000 | (b << 16) | (g << 8) | r);
-                        }
-                    }
+                    NativeImage image = toNativeImage(decoded, Math.min(hiRes.srcSide(), 256));
                     return Minecraft.getInstance().getTextureManager()
                         .register("customdiscs_record_player_cover", new DynamicTexture(image));
                 }

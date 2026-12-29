@@ -11,7 +11,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
 
-public class AdpcmAudioStream implements AudioStream {
+public class AdpcmAudioStream implements PcmAudioSource {
     private final AudioFormat format;
     private final int totalSamples;
     private int currentSample;

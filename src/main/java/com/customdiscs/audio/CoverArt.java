@@ -54,6 +54,64 @@ public final class CoverArt {
             || h.endsWith(".mycdn.me");
     }
 
+    /** Загружает и кропает обложку в квадратный BufferedImage (для неблокирующей загрузки при стриминге). */
+    public static BufferedImage fetchSquareImage(String url) {
+        if (url == null || url.isBlank()) return null;
+        try {
+            String normalized = url.trim();
+            if (normalized.startsWith("http://")) {
+                normalized = "https://" + normalized.substring("http://".length());
+            }
+            URI uri = URI.create(normalized);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || !isAllowedCoverHost(uri.getHost())) {
+                return null;
+            }
+            var req = HttpRequest.newBuilder(uri)
+                .timeout(Duration.ofSeconds(6))
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "image/jpeg,image/png,image/gif;q=0.9")
+                .GET()
+                .build();
+            var response = CLIENT.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            try (var in = response.body()) {
+                if (response.statusCode() != 200) return null;
+                byte[] bytes = in.readNBytes(2 * 1024 * 1024 + 1);
+                if (bytes.length == 0 || bytes.length > 2 * 1024 * 1024) return null;
+                try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
+                    var readers = ImageIO.getImageReaders(input);
+                    if (!readers.hasNext()) return null;
+                    var reader = readers.next();
+                    try {
+                        reader.setInput(input);
+                        int w = reader.getWidth(0), h = reader.getHeight(0);
+                        if (w <= 0 || h <= 0 || w > 2048 || h > 2048) return null;
+                        int side = Math.min(w, h);
+                        return reader.read(0).getSubimage((w - side) / 2, (h - side) / 2, side, side);
+                    } finally { reader.dispose(); }
+                }
+            }
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /** Преобразует квадратный BufferedImage в 64×64 RGB-массив (формат RadioHud). */
+    public static byte[] toHudRgb64(BufferedImage square) {
+        if (square == null) return null;
+        BufferedImage thumb = scaleSquareRgb(square, SIDE);
+        byte[] rgb = new byte[SIDE * SIDE * 3];
+        int idx = 0;
+        for (int y = 0; y < SIDE; y++) {
+            for (int x = 0; x < SIDE; x++) {
+                int c = thumb.getRGB(x, y);
+                rgb[idx++] = (byte) (c >> 16);
+                rgb[idx++] = (byte) (c >> 8);
+                rgb[idx++] = (byte) c;
+            }
+        }
+        return rgb;
+    }
+
     public static byte[] attach(byte[] audio, String url) throws InterruptedException {
         if (url == null || url.isBlank()) return audio;
         try {

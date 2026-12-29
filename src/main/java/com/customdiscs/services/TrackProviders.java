@@ -38,6 +38,28 @@ public final class TrackProviders {
     public record FavoriteTrack(String source, String url, String artist, String title,
                                 int durationSec, int labelColor, String artwork) {}
 
+    /** Облегчённый дескриптор потока без скачивания аудиофайла целиком (для мгновенного стриминга и префетча). */
+    public record StreamDescriptor(String source, String artist, String title, int durationSec,
+                                   int labelColor, String artwork, String streamUrl,
+                                   Map<String, String> headers, boolean hls) {}
+
+    /** Резолвит метаданные и прямую ссылку на поток без предварительного скачивания аудио. */
+    public static StreamDescriptor resolveStreamDescriptor(String url, TokenStore tokens) throws Exception {
+        if (url.contains("soundcloud.com")) return resolveSoundCloudDescriptor(url);
+        if (url.contains("youtu.be") || url.contains("youtube.com")) return resolveYouTubeDescriptor(url, tokens.youtubeCookies());
+        if (url.contains("music.yandex.")) return resolveYandexDescriptor(url, tokens.yandexToken());
+        if (url.contains("vk.com") || url.contains("vk.ru")) return resolveVkDescriptor(url, tokens);
+        throw new IllegalArgumentException("Неподдерживаемый сервис: " + url);
+    }
+
+    /** Открывает живой прогрессивный InputStream (для HLS — параллельный 3-сегментный пайплайн с демуксом на лету). */
+    public static InputStream openStreamingAudio(StreamDescriptor desc) throws Exception {
+        if (desc.hls()) {
+            return openHlsStreaming(desc.streamUrl(), desc.headers());
+        }
+        return openStream(desc.streamUrl(), desc.headers());
+    }
+
     /** Выгружает список избранных треков пользователя из VK, Яндекс Музыки, YouTube или SoundCloud. */
     public static List<FavoriteTrack> fetchFavorites(String service, TokenStore tokens, int limit) throws Exception {
         int cap = Math.max(1, Math.min(200, limit));
@@ -522,7 +544,10 @@ public final class TrackProviders {
     }
 
     // 1. SoundCloud: автоскрейп 32-символьного client_id без логина
-    private static ResolvedTrack resolveSoundCloud(String trackUrl) throws Exception {
+    private static volatile String cachedSoundCloudClientId = "";
+    private static volatile long cachedSoundCloudClientIdAtMs = 0L;
+
+    private static StreamDescriptor resolveSoundCloudDescriptor(String trackUrl) throws Exception {
         String clientId = scrapeSoundCloudClientId();
         String api = "https://api-v2.soundcloud.com/resolve?url="
             + URLEncoder.encode(trackUrl, StandardCharsets.UTF_8) + "&client_id=" + clientId;
@@ -543,14 +568,24 @@ public final class TrackProviders {
         if (transcodingUrl == null) throw new IOException("У трека SoundCloud нет доступного потока");
         String streamJson = getString(transcodingUrl + "?client_id=" + clientId, Map.of());
         String directUrl = JsonParser.parseString(streamJson).getAsJsonObject().get("url").getAsString();
-        InputStream audio = isHlsUrl(directUrl) ? downloadHls(directUrl, Map.of()) : openStream(directUrl, Map.of());
-        return new ResolvedTrack(
-            "soundcloud", artist, title, durationSec, 0xFF5500, audio,
-            image(track, "artwork_url").replace("-large.", "-t500x500.")
+        return new StreamDescriptor(
+            "soundcloud", artist, title, durationSec, 0xFF5500,
+            image(track, "artwork_url").replace("-large.", "-t500x500."),
+            directUrl, Map.of(), isHlsUrl(directUrl)
         );
     }
 
+    private static ResolvedTrack resolveSoundCloud(String trackUrl) throws Exception {
+        StreamDescriptor d = resolveSoundCloudDescriptor(trackUrl);
+        InputStream audio = d.hls() ? downloadHls(d.streamUrl(), d.headers()) : openStream(d.streamUrl(), d.headers());
+        return new ResolvedTrack(d.source(), d.artist(), d.title(), d.durationSec(), d.labelColor(), audio, d.artwork());
+    }
+
     private static String scrapeSoundCloudClientId() throws Exception {
+        long now = System.currentTimeMillis();
+        if (!cachedSoundCloudClientId.isEmpty() && (now - cachedSoundCloudClientIdAtMs) < 30 * 60_000L) {
+            return cachedSoundCloudClientId;
+        }
         String html = getString("https://soundcloud.com/", Map.of());
         Matcher jsM = Pattern.compile("https://a-v2\\.sndcdn\\.com/assets/[^\"']+\\.js").matcher(html);
         String lastJs = null;
@@ -559,7 +594,24 @@ public final class TrackProviders {
         String js = getString(lastJs, Map.of());
         Matcher idM = Pattern.compile("client_id:\"([a-zA-Z0-9]{32})\"").matcher(js);
         if (!idM.find()) throw new IOException("Не удалось извлечь client_id SoundCloud");
-        return idM.group(1);
+        cachedSoundCloudClientId = idM.group(1);
+        cachedSoundCloudClientIdAtMs = now;
+        return cachedSoundCloudClientId;
+    }
+
+    private static StreamDescriptor resolveYouTubeDescriptor(String url, String cookies) throws Exception {
+        YouTubeExtractor.ExtractionResult ext = YouTubeExtractor.extract(HTTP, url, cookies);
+        List<YouTubeExtractor.StreamCandidate> candidates = new ArrayList<>(ext.candidates());
+        if (candidates.isEmpty()) {
+            candidates = YouTubeExtractor.extractFallbackCandidates(HTTP, ext.videoId(), cookies);
+        }
+        if (candidates.isEmpty()) {
+            throw new IOException("YouTube не вернул аудиопотоки (проверьте ссылку/cookies)");
+        }
+        // Берём первый рабочий кандидат (HLS VisionOS идёт первым — стартует мгновенно!)
+        YouTubeExtractor.StreamCandidate chosen = candidates.get(0);
+        return new StreamDescriptor("youtube", ext.artist(), ext.title(), ext.durationSec(), 0xFF3333,
+            ext.artworkUrl(), chosen.url(), chosen.headers(), chosen.hls());
     }
 
     // 2. YouTube: полный порт YouTubeExtractor (VisionOS -> AndroidVR -> Web + AST signatureCipher + HLS)
@@ -602,7 +654,7 @@ public final class TrackProviders {
     }
 
     // 3. Яндекс Музыка: OAuth -> /download-info (codec == mp3) -> XML -> MD5 с солью (как YandexClient.cpp)
-    private static ResolvedTrack resolveYandex(String url, String token) throws Exception {
+    private static StreamDescriptor resolveYandexDescriptor(String url, String token) throws Exception {
         if (token.isBlank()) throw new IllegalStateException("Нужна авторизация в Яндекс Музыке (кнопка «Аккаунты»)");
         Matcher m = Pattern.compile("track/(\\d+)").matcher(url);
         if (!m.find()) throw new IllegalArgumentException("Некорректная ссылка Яндекс Музыки");
@@ -652,18 +704,23 @@ public final class TrackProviders {
         String mp3Url = "https://" + host + "/get-mp3/" + sign + "/" + ts + path;
         String coverUri = image(meta, "coverUri");
         String artwork = coverUri.isEmpty() ? "" : "https://" + coverUri.replace("%%", "600x600");
-        return new ResolvedTrack("yandex", artist, title, durationSec, 0xFFCC00, openStream(mp3Url, auth), artwork);
+        return new StreamDescriptor("yandex", artist, title, durationSec, 0xFFCC00, artwork, mp3Url, auth, false);
+    }
+
+    private static ResolvedTrack resolveYandex(String url, String token) throws Exception {
+        StreamDescriptor d = resolveYandexDescriptor(url, token);
+        return new ResolvedTrack(d.source(), d.artist(), d.title(), d.durationSec(), d.labelColor(),
+            openStream(d.streamUrl(), d.headers()), d.artwork());
     }
 
     // 4. VK: POST + MD5 sig + v=5.87 + автопродление токена + execute fallback (как VkClient.cpp)
-    private static ResolvedTrack resolveVk(String url, TokenStore tokens) throws Exception {
+    private static StreamDescriptor resolveVkDescriptor(String url, TokenStore tokens) throws Exception {
         if (!tokens.hasVk()) throw new IllegalStateException("Нужна авторизация в VK (кнопка «Аккаунты»)");
         Matcher m = VK_AUDIO_RE.matcher(url);
         if (!m.find()) throw new IllegalArgumentException("Ссылка VK должна содержать audio<ownerId>_<audioId>");
         String audioId = m.group(1);
 
         TokenStore active = tokens;
-        // Превентивное продление, если токен истёк и есть common_token (secret)
         if (active.isVkExpired() && active.canRefreshVk()) {
             active = tryRefreshAndSaveVk(active);
         }
@@ -704,7 +761,6 @@ public final class TrackProviders {
         int durationSec = item.get("duration").getAsInt();
         String streamUrl = item.has("url") ? item.get("url").getAsString() : "";
 
-        // Fallback через execute при пустом URL / audio_api_unavailable.mp3 (VkClient.cpp:160-184)
         if (streamUrl.isBlank() || streamUrl.contains("audio_api_unavailable")) {
             JsonObject execRoot = vkSignedPost("execute", List.of(
                 Map.entry("code", "return API.audio.getById({\"audios\":\"" + audioId + "\"})[0].url;"),
@@ -723,9 +779,15 @@ public final class TrackProviders {
         }
 
         Map<String, String> dlHeaders = Map.of("User-Agent", VkDeviceProfile.UA_AUDIO);
-        InputStream stream = isHlsUrl(streamUrl) ? downloadHls(streamUrl, dlHeaders) : openStream(streamUrl, dlHeaders);
         String artwork = pickVkArtwork(item);
-        return new ResolvedTrack("vk", artist, title, durationSec, 0x2787F5, stream, artwork);
+        return new StreamDescriptor("vk", artist, title, durationSec, 0x2787F5, artwork,
+            streamUrl, dlHeaders, isHlsUrl(streamUrl));
+    }
+
+    private static ResolvedTrack resolveVk(String url, TokenStore tokens) throws Exception {
+        StreamDescriptor d = resolveVkDescriptor(url, tokens);
+        InputStream stream = d.hls() ? downloadHls(d.streamUrl(), d.headers()) : openStream(d.streamUrl(), d.headers());
+        return new ResolvedTrack(d.source(), d.artist(), d.title(), d.durationSec(), d.labelColor(), stream, d.artwork());
     }
 
     private static TokenStore tryRefreshAndSaveVk(TokenStore current) {
@@ -783,6 +845,159 @@ public final class TrackProviders {
             return "https://" + url.substring("http://".length());
         }
         return url == null ? "" : url;
+    }
+
+    /** Потоковый загрузчик HLS: качает по 3 сегмента параллельно, расшифровывает AES-128 и демуксит TS/fMP4 на лету. */
+    public static InputStream openHlsStreaming(String m3u8Url, Map<String, String> headers) throws Exception {
+        String playlist = getString(m3u8Url, headers);
+        URI baseUri = URI.create(m3u8Url);
+
+        if (playlist.contains("#EXT-X-STREAM-INF") || playlist.contains("#EXT-X-MEDIA:TYPE=AUDIO")) {
+            String subUrl = pickAudioVariantUrl(playlist, baseUri);
+            if (subUrl == null) throw new IOException("Не найден аудио-вариант в мастер-плейлисте HLS");
+            m3u8Url = subUrl;
+            baseUri = URI.create(m3u8Url);
+            playlist = getString(m3u8Url, headers);
+        }
+
+        record HlsSegSpec(String url, byte[] aesKey, byte[] iv, byte[] initMap) {}
+        List<HlsSegSpec> specs = new ArrayList<>();
+        Map<String, byte[]> keyCache = new HashMap<>();
+        byte[] currentKey = null;
+        byte[] explicitIv = null;
+        byte[] initMap = null;
+        long seq = 0;
+
+        for (String rawLine : playlist.split("\\r?\\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+            if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+                seq = Long.parseLong(line.substring("#EXT-X-MEDIA-SEQUENCE:".length()).trim());
+            } else if (line.startsWith("#EXT-X-MAP:")) {
+                Matcher um = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
+                if (um.find()) {
+                    initMap = downloadBytesLimited(baseUri.resolve(um.group(1)).toString(), headers, 0);
+                }
+            } else if (line.startsWith("#EXT-X-KEY:")) {
+                if (line.contains("METHOD=AES-128")) {
+                    Matcher km = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
+                    if (km.find()) {
+                        String keyUrl = baseUri.resolve(km.group(1)).toString();
+                        currentKey = keyCache.get(keyUrl);
+                        if (currentKey == null) {
+                            currentKey = downloadBytesLimited(keyUrl, headers, 0);
+                            keyCache.put(keyUrl, currentKey);
+                        }
+                    }
+                    Matcher ivm = Pattern.compile("IV=0x([0-9a-fA-F]{1,32})").matcher(line);
+                    explicitIv = ivm.find() ? parseHexIv(ivm.group(1)) : null;
+                } else if (line.contains("METHOD=NONE")) {
+                    currentKey = null;
+                    explicitIv = null;
+                }
+            } else if (!line.startsWith("#")) {
+                byte[] iv = currentKey != null ? ((explicitIv != null) ? explicitIv : seqToIv(seq)) : null;
+                specs.add(new HlsSegSpec(baseUri.resolve(line).toString(), currentKey, iv, initMap));
+                seq++;
+            }
+        }
+        if (specs.isEmpty()) {
+            throw new IOException("HLS-плейлист не содержит сегментов");
+        }
+
+        final int prefetchWindow = 3;
+        return new InputStream() {
+            private final java.util.ArrayDeque<java.util.concurrent.CompletableFuture<byte[]>> inFlight = new java.util.ArrayDeque<>();
+            private int nextSubmitted = 0;
+            private byte[] cur;
+            private int curPos;
+            private volatile boolean closed;
+
+            {
+                scheduleUpToWindow();
+            }
+
+            private void scheduleUpToWindow() {
+                while (!closed && nextSubmitted < specs.size() && inFlight.size() < prefetchWindow) {
+                    final HlsSegSpec spec = specs.get(nextSubmitted++);
+                    var fut = new java.util.concurrent.CompletableFuture<byte[]>();
+                    inFlight.addLast(fut);
+                    Thread.ofVirtual().name("customdiscs-hls-seg").start(() -> {
+                        if (closed) {
+                            fut.cancel(true);
+                            return;
+                        }
+                        try {
+                            byte[] seg = downloadBytesLimited(spec.url(), headers, 0);
+                            if (spec.aesKey() != null) {
+                                Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+                                cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(spec.aesKey(), "AES"),
+                                    new IvParameterSpec(spec.iv()));
+                                seg = cipher.doFinal(seg);
+                            }
+                            byte[] elementary;
+                            if (spec.initMap() != null) {
+                                byte[] combined = new byte[spec.initMap().length + seg.length];
+                                System.arraycopy(spec.initMap(), 0, combined, 0, spec.initMap().length);
+                                System.arraycopy(seg, 0, combined, spec.initMap().length, seg.length);
+                                elementary = com.customdiscs.audio.MpegTsAndFmp4Demuxer.demuxFmp4ToAdts(combined);
+                            } else if (com.customdiscs.audio.MpegTsAndFmp4Demuxer.isMpegTs(seg)) {
+                                elementary = com.customdiscs.audio.MpegTsAndFmp4Demuxer.demuxMpegTs(seg);
+                            } else {
+                                elementary = seg;
+                            }
+                            fut.complete(elementary);
+                        } catch (Exception e) {
+                            fut.completeExceptionally(e);
+                        }
+                    });
+                }
+            }
+
+            private boolean ensureCurrent() throws IOException {
+                while ((cur == null || curPos >= cur.length) && !closed) {
+                    scheduleUpToWindow();
+                    var next = inFlight.pollFirst();
+                    if (next == null) return false;
+                    try {
+                        cur = next.get();
+                        curPos = 0;
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("Загрузка HLS прервана", e);
+                    } catch (java.util.concurrent.ExecutionException e) {
+                        Throwable c = e.getCause();
+                        throw c instanceof IOException io ? io : new IOException("Ошибка сегмента HLS: " + c.getMessage(), c);
+                    }
+                    scheduleUpToWindow();
+                }
+                return !closed && cur != null && curPos < cur.length;
+            }
+
+            @Override
+            public int read() throws IOException {
+                if (!ensureCurrent()) return -1;
+                return cur[curPos++] & 0xFF;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (len <= 0) return 0;
+                if (!ensureCurrent()) return -1;
+                int take = Math.min(len, cur.length - curPos);
+                System.arraycopy(cur, curPos, b, off, take);
+                curPos += take;
+                return take;
+            }
+
+            @Override
+            public void close() {
+                closed = true;
+                while (!inFlight.isEmpty()) {
+                    inFlight.pollFirst().cancel(true);
+                }
+            }
+        };
     }
 
     /** Универсальный загрузчик HLS: мастер-плейлисты, #EXT-X-MAP (fMP4), #EXT-X-MEDIA-SEQUENCE, AES-128-CBC + IV */
