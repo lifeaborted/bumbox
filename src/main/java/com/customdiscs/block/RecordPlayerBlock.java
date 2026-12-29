@@ -20,6 +20,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.block.BaseEntityBlock;
@@ -35,6 +36,12 @@ import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.level.block.state.properties.EnumProperty;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+
+import java.util.EnumMap;
+import java.util.Map;
 
 /**
  * 2×2 широкоформатная ретро-модерн музыкальная станция:
@@ -73,6 +80,101 @@ public final class RecordPlayerBlock extends BaseEntityBlock {
     public static final MapCodec<RecordPlayerBlock> CODEC = simpleCodec(RecordPlayerBlock::new);
     public static final DirectionProperty FACING = HorizontalDirectionalBlock.FACING;
     public static final EnumProperty<StationPart> PART = EnumProperty.create("part", StationPart.class);
+
+    // Единый контур выделения для всей 2×2 станции (чтобы при наведении не подсвечивалась как 4 отдельных куба)
+    private static final Map<Direction, Map<StationPart, VoxelShape>> OUTLINE_SHAPES = buildOutlineShapes();
+    // Точная коллизия в пределах [0..1] каждой части (полный нижний корпус + тонкий центральный верхний монитор)
+    private static final Map<Direction, Map<StationPart, VoxelShape>> COLLISION_SHAPES = buildCollisionShapes();
+
+    private static VoxelShape rotatedBox(double x0, double y0, double z0,
+                                         double x1, double y1, double z1, Direction facing) {
+        double nx0, nz0, nx1, nz1;
+        switch (facing) {
+            case EAST -> {
+                nx0 = 1.0 - z1; nx1 = 1.0 - z0;
+                nz0 = x0;       nz1 = x1;
+            }
+            case SOUTH -> {
+                nx0 = 1.0 - x1; nx1 = 1.0 - x0;
+                nz0 = 1.0 - z1; nz1 = 1.0 - z0;
+            }
+            case WEST -> {
+                nx0 = z0;       nx1 = z1;
+                nz0 = 1.0 - x1; nz1 = 1.0 - x0;
+            }
+            default -> { // NORTH
+                nx0 = x0; nx1 = x1;
+                nz0 = z0; nz1 = z1;
+            }
+        }
+        return Shapes.box(
+            Math.min(nx0, nx1), Math.min(y0, y1), Math.min(nz0, nz1),
+            Math.max(nx0, nx1), Math.max(y0, y1), Math.max(nz0, nz1)
+        );
+    }
+
+    private static Map<Direction, Map<StationPart, VoxelShape>> buildOutlineShapes() {
+        Map<Direction, Map<StationPart, VoxelShape>> map = new EnumMap<>(Direction.class);
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            Map<StationPart, VoxelShape> perPart = new EnumMap<>(StationPart.class);
+            for (StationPart part : StationPart.values()) {
+                double dx = part.right ? 1.0 : 0.0;
+                double dy = part.upper ? -1.0 : 0.0;
+                // Нижний 2×1 стерео-корпус (x = -15.5/16 .. +15.5/16, y = 0..1, z = 0.5/16 .. 15.5/16)
+                VoxelShape lower = rotatedBox(
+                    -15.5 / 16.0 + dx, 0.0 + dy, 0.5 / 16.0,
+                     15.5 / 16.0 + dx, 1.0 + dy, 15.5 / 16.0, dir
+                );
+                // Верхний тонкий центральный 2×1 монитор (x = -15.2/16 .. +15.2/16, y = 1..1+14.8/16, z = 6.4/16 .. 9.6/16)
+                VoxelShape upper = rotatedBox(
+                    -15.2 / 16.0 + dx, 1.0 + dy, 6.4 / 16.0,
+                     15.2 / 16.0 + dx, 1.0 + 14.8 / 16.0 + dy, 9.6 / 16.0, dir
+                );
+                perPart.put(part, Shapes.or(lower, upper));
+            }
+            map.put(dir, perPart);
+        }
+        return map;
+    }
+
+    private static Map<Direction, Map<StationPart, VoxelShape>> buildCollisionShapes() {
+        Map<Direction, Map<StationPart, VoxelShape>> map = new EnumMap<>(Direction.class);
+        for (Direction dir : Direction.Plane.HORIZONTAL) {
+            Map<StationPart, VoxelShape> perPart = new EnumMap<>(StationPart.class);
+            perPart.put(StationPart.LOWER_LEFT,  rotatedBox(0.0,        0.0, 0.5 / 16.0, 15.5 / 16.0, 1.0,         15.5 / 16.0, dir));
+            perPart.put(StationPart.LOWER_RIGHT, rotatedBox(0.5 / 16.0, 0.0, 0.5 / 16.0, 1.0,         1.0,         15.5 / 16.0, dir));
+            perPart.put(StationPart.UPPER_LEFT,  rotatedBox(0.0,        0.0, 6.4 / 16.0, 15.2 / 16.0, 14.8 / 16.0,  9.6 / 16.0, dir));
+            perPart.put(StationPart.UPPER_RIGHT, rotatedBox(0.8 / 16.0, 0.0, 6.4 / 16.0, 1.0,         14.8 / 16.0,  9.6 / 16.0, dir));
+            map.put(dir, perPart);
+        }
+        return map;
+    }
+
+    @Override
+    protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        return OUTLINE_SHAPES
+            .getOrDefault(state.getValue(FACING), OUTLINE_SHAPES.get(Direction.NORTH))
+            .getOrDefault(state.getValue(PART), Shapes.block());
+    }
+
+    @Override
+    protected VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        return COLLISION_SHAPES
+            .getOrDefault(state.getValue(FACING), COLLISION_SHAPES.get(Direction.NORTH))
+            .getOrDefault(state.getValue(PART), Shapes.block());
+    }
+
+    @Override
+    protected VoxelShape getVisualShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        return getCollisionShape(state, level, pos, context);
+    }
+
+    @Override
+    protected VoxelShape getOcclusionShape(BlockState state, BlockGetter level, BlockPos pos) {
+        return COLLISION_SHAPES
+            .getOrDefault(state.getValue(FACING), COLLISION_SHAPES.get(Direction.NORTH))
+            .getOrDefault(state.getValue(PART), Shapes.block());
+    }
 
     public RecordPlayerBlock(Properties properties) {
         super(properties);
