@@ -20,6 +20,7 @@ public record TokenStore(
     String vkTrustedHash,
     String vkTokenSource,
     long vkExpiresAt,
+    String vkWebCookies,
     String yandexToken,
     String yandexUserId,
     String youtubeCookies,
@@ -30,7 +31,7 @@ public record TokenStore(
         .getConfigDir().resolve("customdiscs_secrets.json");
 
     public static TokenStore empty() {
-        return new TokenStore("", "", "", "", "", "", 0L, "", "", "", "");
+        return new TokenStore("", "", "", "", "", "", 0L, "", "", "", "", "");
     }
 
     public static TokenStore load() {
@@ -47,6 +48,7 @@ public record TokenStore(
                 nonNull(parsed.vkTrustedHash),
                 nonNull(parsed.vkTokenSource),
                 Math.max(0L, parsed.vkExpiresAt),
+                nonNull(parsed.vkWebCookies),
                 nonNull(parsed.yandexToken),
                 nonNull(parsed.yandexUserId),
                 nonNull(parsed.youtubeCookies),
@@ -72,7 +74,7 @@ public record TokenStore(
     }
 
     public TokenStore withVk(String token, String secret, String userId) {
-        return withVk(token, secret, userId, vkDeviceId, vkTrustedHash, vkTokenSource, 0L);
+        return withVk(token, secret, userId, vkDeviceId, vkTrustedHash, vkTokenSource, 0L, "");
     }
 
     public TokenStore withVk(
@@ -84,6 +86,19 @@ public record TokenStore(
         String tokenSource,
         long expiresAt
     ) {
+        return withVk(token, secret, userId, deviceId, trustedHash, tokenSource, expiresAt, "");
+    }
+
+    public TokenStore withVk(
+        String token,
+        String secret,
+        String userId,
+        String deviceId,
+        String trustedHash,
+        String tokenSource,
+        long expiresAt,
+        String webCookies
+    ) {
         return new TokenStore(
             nonNull(token),
             nonNull(secret),
@@ -92,6 +107,7 @@ public record TokenStore(
             nonNull(trustedHash),
             nonNull(tokenSource),
             Math.max(0L, expiresAt),
+            nonNull(webCookies),
             yandexToken,
             yandexUserId,
             youtubeCookies,
@@ -100,6 +116,10 @@ public record TokenStore(
     }
 
     public TokenStore withRefreshedVkToken(String newToken, long newExpiresAt) {
+        return withRefreshedVkToken(newToken, newExpiresAt, vkWebCookies);
+    }
+
+    public TokenStore withRefreshedVkToken(String newToken, long newExpiresAt, String updatedWebCookies) {
         return new TokenStore(
             nonNull(newToken),
             vkSecret,
@@ -108,6 +128,7 @@ public record TokenStore(
             vkTrustedHash,
             vkTokenSource,
             Math.max(0L, newExpiresAt),
+            nonNull(updatedWebCookies),
             yandexToken,
             yandexUserId,
             youtubeCookies,
@@ -118,7 +139,7 @@ public record TokenStore(
     public TokenStore withVkDeviceId(String deviceId) {
         return new TokenStore(
             vkToken, vkSecret, vkUserId, nonNull(deviceId), vkTrustedHash,
-            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, youtubeCookies, soundcloudProfile
+            vkTokenSource, vkExpiresAt, vkWebCookies, yandexToken, yandexUserId, youtubeCookies, soundcloudProfile
         );
     }
 
@@ -129,26 +150,26 @@ public record TokenStore(
     public TokenStore withYandex(String token, String userId) {
         return new TokenStore(
             vkToken, vkSecret, vkUserId, vkDeviceId, vkTrustedHash,
-            vkTokenSource, vkExpiresAt, nonNull(token), nonNull(userId), youtubeCookies, soundcloudProfile
+            vkTokenSource, vkExpiresAt, vkWebCookies, nonNull(token), nonNull(userId), youtubeCookies, soundcloudProfile
         );
     }
 
     public TokenStore withYoutubeCookies(String cookies) {
         return new TokenStore(
             vkToken, vkSecret, vkUserId, vkDeviceId, vkTrustedHash,
-            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, nonNull(cookies), soundcloudProfile
+            vkTokenSource, vkExpiresAt, vkWebCookies, yandexToken, yandexUserId, nonNull(cookies), soundcloudProfile
         );
     }
 
     public TokenStore withSoundcloudProfile(String profile) {
         return new TokenStore(
             vkToken, vkSecret, vkUserId, vkDeviceId, vkTrustedHash,
-            vkTokenSource, vkExpiresAt, yandexToken, yandexUserId, youtubeCookies, nonNull(profile)
+            vkTokenSource, vkExpiresAt, vkWebCookies, yandexToken, yandexUserId, youtubeCookies, nonNull(profile)
         );
     }
 
     public boolean hasVk() { return !vkToken.isBlank(); }
-    public boolean canRefreshVk() { return !vkSecret.isBlank(); }
+    public boolean canRefreshVk() { return !vkSecret.isBlank() || !vkWebCookies.isBlank(); }
     public boolean isVkExpired() {
         return vkExpiresAt > 0L && Instant.now().getEpochSecond() >= vkExpiresAt - 60L;
     }

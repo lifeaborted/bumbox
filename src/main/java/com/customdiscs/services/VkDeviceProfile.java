@@ -9,24 +9,22 @@ import java.util.UUID;
 
 /**
  * Константы, User-Agent'ы, генерация device_id и MD5-подпись запросов VK.
- * Перенесено из VkDeviceManager.{h,cpp} и VkClient.cpp аудиоплеера.
+ * Перенесено из VkDeviceManager.{h,cpp} и VkClient.cpp аудиоплеера (VK Android 2274003).
  */
 public final class VkDeviceProfile {
     public static final String API_BASE = "https://api.vk.ru";
     public static final String CLIENT_ID = "2274003";
     public static final String CLIENT_SECRET = "hHbZxrka2uZ6jB1inYsH";
-    public static final String KATE_CLIENT_ID = "2685278";
-    public static final String KATE_OAUTH_URL =
-        "https://oauth.vk.com/authorize?client_id=2685278&display=page"
-        + "&redirect_uri=https://oauth.vk.com/blank.html"
-        + "&scope=audio,video,offline&response_type=token&v=5.131";
     public static final String VK_HOST_CLIENT_ID = "6287487";
     public static final String VK_HOST_URL = "https://vkhost.github.io/";
+    public static final String VK_WEB_OAUTH_URL =
+        "https://oauth.vk.com/authorize?client_id=6287487&display=page"
+        + "&redirect_uri=https://oauth.vk.com/blank.html"
+        + "&scope=audio,offline&response_type=token&v=5.131";
 
     public static final String API_VERSION_AUTH = "5.272";
     public static final String API_VERSION_AUDIO = "5.87";
     public static final String API_VERSION_CATALOG = "5.129";
-    public static final String API_VERSION_KATE_FALLBACK = "5.131";
 
     public static final String UA_AUTH =
         "VKAndroidApp/8.183-54468 (Android 14; SDK 34; arm64-v8a; Google; Pixel 7; ru; 2400x1080)";
@@ -34,8 +32,8 @@ public final class VkDeviceProfile {
         "VKAndroidApp/8.96-22758 (Android 14; SDK 34; arm64-v8a; Google; Pixel 7; ru; 2400x1080)";
     public static final String UA_GENERAL =
         "VKAndroidApp/8.108-26257 (Android 14; SDK 34; arm64-v8a; Google; Pixel 7; ru; 2400x1080)";
-    public static final String UA_KATE =
-        "KateMobileAndroid/133.10-622 (Android 14; SDK 34; arm64-v8a; Google Pixel 7; ru)";
+    public static final String UA_WEB =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
 
     private static final SecureRandom RANDOM = new SecureRandom();
 

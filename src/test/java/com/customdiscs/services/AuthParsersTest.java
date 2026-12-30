@@ -114,35 +114,38 @@ class AuthParsersTest {
         assertTrue(com.customdiscs.audio.CoverArt.isAllowedCoverHost("i1.sndcdn.com"));
         assertTrue(com.customdiscs.audio.CoverArt.isAllowedCoverHost("i.ytimg.com"));
         assertFalse(com.customdiscs.audio.CoverArt.isAllowedCoverHost("evil.example.com"));
+        assertEquals("2274003", VkDeviceProfile.CLIENT_ID);
         assertEquals("6287487", VkDeviceProfile.VK_HOST_CLIENT_ID);
-        assertEquals("2685278", VkDeviceProfile.KATE_CLIENT_ID);
-        assertTrue(VkDeviceProfile.KATE_OAUTH_URL.contains("client_id=2685278"));
-        assertTrue(VkDeviceProfile.KATE_OAUTH_URL.contains("offline"));
     }
 
     @Test
-    void selectsPasswordlessVkGrantWhenNeedPasswordIsFalse() {
-        // Когда VK возвращает flow_name="need_password_and_validation", но verification_method="codegen"
-        // и need_password=false — клиент НЕ должен требовать пароль и НЕ должен слать grant_type=password!
-        assertFalse(VkAuthClient.shouldRequirePassword("codegen", false));
-        assertFalse(VkAuthClient.shouldRequirePassword("push", false));
-        assertFalse(VkAuthClient.shouldRequirePassword("sms", false));
-        assertTrue(VkAuthClient.shouldRequirePassword("password", false));
-        assertTrue(VkAuthClient.shouldRequirePassword("codegen", true));
+    void mapsEcosystemOtpMethodsAndParsesWebViewQrPayloadWithCookies() {
+        assertEquals("ecosystem.sendOtpPush", VkAuthClient.sendOtpMethodFor("push"));
+        assertEquals("ecosystem.sendOtpSms", VkAuthClient.sendOtpMethodFor("sms"));
+        assertEquals("ecosystem.sendOtpEmail", VkAuthClient.sendOtpMethodFor("email"));
+        assertEquals("ecosystem.sendOtpCallReset", VkAuthClient.sendOtpMethodFor("callreset"));
+        assertNull(VkAuthClient.sendOtpMethodFor("codegen"));
 
-        assertEquals("without_password", VkAuthClient.selectGrantType("codegen", true, "typed_password"));
         assertEquals("without_password", VkAuthClient.selectGrantType("push", true, ""));
-        assertEquals("phone_confirmation_sid", VkAuthClient.selectGrantType("sms", true, "typed_password"));
-        assertEquals("phone_confirmation_sid", VkAuthClient.selectGrantType("callreset", true, ""));
-        assertEquals("password", VkAuthClient.selectGrantType("password", false, "typed_password"));
+        assertEquals("phone_confirmation_sid", VkAuthClient.selectGrantType("sms", true, "pass"));
+        assertEquals("password", VkAuthClient.selectGrantType("codegen", false, "pass"));
 
-        // Бессрочный токен Kate Mobile (expires_in=0 -> expiresAt == 0)
-        VkAuthClient.ParsedVkHost kate = VkAuthClient.parseVkHostInput(
-            "https://oauth.vk.com/blank.html#access_token=vk1.a.kate_offline_token_12345&expires_in=0&user_id=42"
-        );
-        assertNotNull(kate);
-        assertEquals(0L, kate.expiresAt());
-        assertEquals("42", kate.userId());
+        String jsonPayload = """
+            {
+              "redirect_url": "https://oauth.vk.com/blank.html#access_token=vk1.a.qr_test_token_1234567890&expires_in=86400&user_id=12345",
+              "cookies": [
+                {"domain": ".vk.com", "path": "/", "name": "remixsid", "value": "sid_abc", "secure": true},
+                {"domain": ".login.vk.com", "path": "/", "name": "p", "value": "p_xyz", "secure": true}
+              ]
+            }
+            """;
+        VkAuthClient.WebViewVkOutput out = VkAuthClient.parseWebViewVkOutput(jsonPayload);
+        assertNotNull(out);
+        assertEquals("vk1.a.qr_test_token_1234567890", out.parsed().accessToken());
+        assertEquals("12345", out.parsed().userId());
+        assertTrue(out.parsed().expiresAt() > 0L);
+        assertTrue(out.webCookiesJson().contains("remixsid"));
+        assertTrue(out.webCookiesJson().contains("p_xyz"));
     }
 
     @Test

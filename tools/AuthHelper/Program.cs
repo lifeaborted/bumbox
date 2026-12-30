@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -11,13 +13,27 @@ namespace CustomDiscs.AuthHelper;
 
 static class Program
 {
-    // Kate Mobile (2685278) с правами audio,video,offline выдаёт БЕССРОЧНЫЙ токен (expires_in=0)
-    // и открывает официальную страницу VK ID с поддержкой входа по QR + 6-значному коду подтверждения.
+    // Официальное веб-приложение VK (6287487): открывает штатный экран VK ID с QR-кодом
+    // и вводом 6-значного кода из приложения VK (без блокировок Kate Mobile).
+    // Вместе с access_token сохраняем долгоживущие сессионные cookies (remixsid, p),
+    // за счёт которых мод автоматически продлевает токен в фоне без ручного перелогина.
     private const string VkAuthUrl =
-        "https://oauth.vk.com/authorize?client_id=2685278&display=page&redirect_uri=https://oauth.vk.com/blank.html&scope=audio,video,offline&response_type=token&v=5.131";
+        "https://oauth.vk.com/authorize?client_id=6287487&display=page&redirect_uri=https://oauth.vk.com/blank.html&scope=audio,offline&response_type=token&v=5.131";
     private const string YandexAuthUrl =
         "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d";
     private const string YouTubeUrl = "https://www.youtube.com/";
+
+    private static readonly string[] VkCookieOrigins =
+    [
+        "https://vk.com",
+        "https://login.vk.com",
+        "https://oauth.vk.com",
+        "https://id.vk.com",
+        "https://vk.ru",
+        "https://login.vk.ru",
+        "https://oauth.vk.ru",
+        "https://id.vk.ru"
+    ];
 
     [STAThread]
     static int Main(string[] args)
@@ -37,6 +53,9 @@ static class Program
         return form.Succeeded ? 0 : 1;
     }
 
+    private sealed record VkCookieDto(string domain, string path, string name, string value, bool secure);
+    private sealed record VkAuthPayload(string redirect_url, List<VkCookieDto> cookies);
+
     private sealed class AuthForm : Form
     {
         private readonly string _mode;
@@ -45,6 +64,7 @@ static class Program
         private readonly Label _statusLabel;
         private readonly Button _captureBtn;
         private readonly Button _resetSessionBtn;
+        private bool _capturingVk;
         private bool _finished;
         public bool Succeeded { get; private set; }
 
@@ -57,7 +77,7 @@ static class Program
             {
                 "yandex" => "CustomDiscs — Вход в Яндекс Музыку",
                 "youtube" => "CustomDiscs — Вход в YouTube (cookies)",
-                _ => "CustomDiscs — Вход в VK (QR + 6-значный код → бессрочный токен)"
+                _ => "CustomDiscs — Вход в VK (QR + 6-значный код с автопродлением)"
             };
             Width = 940;
             Height = 700;
@@ -71,7 +91,7 @@ static class Program
                 Text = mode switch
                 {
                     "youtube" => "Войдите в аккаунт YouTube и нажмите «Передать cookies»",
-                    "vk" => "Отсканируйте QR-код (и введите 6-значный код из приложения VK) — окно закроется само",
+                    "vk" => "Отсканируйте QR-код и введите 6-значный код из приложения VK — окно закроется само",
                     _ => "Войдите в аккаунт — окно закроется автоматически после получения токена"
                 }
             };
@@ -166,12 +186,63 @@ static class Program
 
         private void CheckRedirectUrl(string? url)
         {
-            if (_finished || string.IsNullOrEmpty(url) || _mode == "youtube") return;
+            if (_finished || _capturingVk || string.IsNullOrEmpty(url) || _mode == "youtube") return;
             if (url.Contains("#access_token=", StringComparison.OrdinalIgnoreCase) ||
                 url.Contains("&access_token=", StringComparison.OrdinalIgnoreCase) ||
                 url.Contains("?access_token=", StringComparison.OrdinalIgnoreCase))
             {
-                CompleteWithResult(url);
+                if (_mode == "vk")
+                {
+                    _capturingVk = true;
+                    _ = CaptureVkTokenAndCookiesAsync(url);
+                }
+                else
+                {
+                    CompleteWithResult(url);
+                }
+            }
+        }
+
+        private async Task CaptureVkTokenAndCookiesAsync(string redirectUrl)
+        {
+            try
+            {
+                var list = new List<VkCookieDto>();
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                if (_webView.CoreWebView2 != null)
+                {
+                    foreach (string origin in VkCookieOrigins)
+                    {
+                        try
+                        {
+                            var cookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync(origin);
+                            foreach (var c in cookies)
+                            {
+                                if (string.IsNullOrEmpty(c.Name) || string.IsNullOrEmpty(c.Value)) continue;
+                                string key = $"{c.Domain}|{c.Path}|{c.Name}";
+                                if (seen.Add(key))
+                                {
+                                    list.Add(new VkCookieDto(
+                                        c.Domain ?? ".vk.com",
+                                        string.IsNullOrEmpty(c.Path) ? "/" : c.Path,
+                                        c.Name,
+                                        c.Value,
+                                        c.IsSecure
+                                    ));
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                var payload = new VkAuthPayload(redirectUrl, list);
+                string json = JsonSerializer.Serialize(payload);
+                CompleteWithResult(json);
+            }
+            catch
+            {
+                // На случай ошибки чтения cookies всё равно отдаём полученный redirectUrl
+                CompleteWithResult(redirectUrl);
             }
         }
 
@@ -197,7 +268,7 @@ static class Program
                 var ytCookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync("https://www.youtube.com");
                 var googleCookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync("https://google.com");
 
-                var merged = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+                var merged = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var c in googleCookies)
                 {
                     if (!string.IsNullOrEmpty(c.Name)) merged[c.Name] = c.Value ?? "";

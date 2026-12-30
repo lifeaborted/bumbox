@@ -1,6 +1,7 @@
 // src/main/java/com/customdiscs/services/VkAuthClient.java
 package com.customdiscs.services;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -8,6 +9,9 @@ import com.google.gson.JsonParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.net.CookieManager;
+import java.net.CookiePolicy;
+import java.net.HttpCookie;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -17,22 +21,30 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
  * Авторизация и автопродление токена VK:
- * 1) Нативный вход логин + пароль + 2FA + капча (точный порт VkAuthService.cpp, client_id = 2274003)
- * 2) QR-код с Android client_id = 2274003 (get_anonym_token -> auth.getAuthCode -> auth.checkAuthCode)
- * 3) Вставка URL/токена с vkhost.github.io (vk.com, client_id = 6287487)
- * 4) Обмен токена на common_token (secret) через auth.getExchangeToken и
- *    автопродление через auth.refreshTokens (логика VkAuthService.cpp).
+ * 1) Нативный вход VK Android (client_id = 2274003) с полной поддержкой современного пайплайна
+ *    auth.validateAccount -> ecosystem.sendOtp* -> ecosystem.checkOtp -> /oauth/token ->
+ *    auth.getExchangeToken (common_token / secret) -> auth.refreshTokens:
+ *    - вход по Push-коду в приложение VK БЕЗ пароля (обходит лимит попыток пароля);
+ *    - вход с паролем + Google Authenticator (codegen) / SMS / капчей.
+ * 2) Вход по официальному QR + 6-значному коду через WebView2 (AuthHelper.exe) с сохранением
+ *    долгоживущих сессионных cookies и автоматическим фоновым продлением токена.
  */
 public final class VkAuthClient {
     private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
+    private static final Gson GSON = new Gson();
     private static final HttpClient HTTP = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(12))
         .followRedirects(HttpClient.Redirect.NORMAL)
@@ -42,26 +54,13 @@ public final class VkAuthClient {
     private static final Pattern EXPIRES_PARAM = Pattern.compile("(?:^|[#?&])expires_in=(\\d+)");
     private static final Pattern USER_ID_PARAM = Pattern.compile("(?:^|[#?&])user_id=(\\d+)");
     private static final Pattern SECRET_PARAM = Pattern.compile("(?:^|[#?&])secret=([^&#\\s]+)");
+    private static final Pattern WINDOW_INIT_RE = Pattern.compile("window\\.init\\s*=\\s*(\\{.*?\\});", Pattern.DOTALL);
 
     public record ParsedVkHost(String accessToken, String secret, String userId, long expiresAt) {}
 
-    public record QrSession(
-        String authHash,
-        String authUrl,
-        String authCode,
-        String anonymToken,
-        int expiresInSec
-    ) {}
+    public record WebViewVkOutput(ParsedVkHost parsed, String webCookiesJson) {}
 
     public record TokenBundle(String accessToken, String secret, String userId, String trustedHash, long expiresAt) {}
-
-    public sealed interface QrPollResult {
-        record Pending() implements QrPollResult {}
-        record Scanned() implements QrPollResult {}
-        record Success(TokenBundle bundle) implements QrPollResult {}
-        record Expired(String reason) implements QrPollResult {}
-        record Error(String message) implements QrPollResult {}
-    }
 
     public sealed interface LoginResult {
         record PasswordRequired(String sid) implements LoginResult {}
@@ -71,7 +70,7 @@ public final class VkAuthClient {
         record Error(String message) implements LoginResult {}
     }
 
-    /** Состояние многошагового входа VK (зеркало полей VkAuthService.h). */
+    /** Состояние многошагового входа VK Android (2274003). */
     public static final class LoginSession {
         public final String deviceId;
         public String trustedHash;
@@ -85,11 +84,15 @@ public final class VkAuthClient {
         public String flowName = "";
         public String verificationMethod = "";
         public boolean needPassword = false;
+        public boolean preferPush = false;
         public boolean preferPasswordless = false;
+        public boolean otpVerified = false;
+        public boolean canSkipPassword = false;
         public boolean captchaFromTokenStep = false;
         public String lastCaptchaSid = "";
         public String lastCaptchaKey = "";
         public String lastSuccessToken = "";
+        public final Set<String> availableMethods = new LinkedHashSet<>();
 
         public LoginSession(String deviceId, String trustedHash) {
             this.deviceId = deviceId == null ? "" : deviceId;
@@ -98,6 +101,8 @@ public final class VkAuthClient {
     }
 
     public record RefreshResult(boolean ok, String accessToken, long expiresAt, String error) {}
+
+    public record WebRefreshResult(boolean ok, String accessToken, long expiresAt, String updatedCookiesJson, String error) {}
 
     public record ValidationResult(boolean ok, String userId, String error) {}
 
@@ -113,7 +118,34 @@ public final class VkAuthClient {
         return login;
     }
 
-    /** Извлекает access_token (и опционально user_id/expires_in/secret) из redirect-ссылки vkhost.github.io или сырого токена. */
+    /** Разбирает JSON-ответ AuthHelper.exe ({redirect_url, cookies}) либо обычную redirect-ссылку / токен. */
+    public static WebViewVkOutput parseWebViewVkOutput(String rawInput) {
+        if (rawInput == null) return null;
+        String trimmed = rawInput.trim();
+        if (trimmed.isEmpty()) return null;
+
+        if (trimmed.startsWith("{")) {
+            try {
+                JsonObject obj = JsonParser.parseString(trimmed).getAsJsonObject();
+                String redirectUrl = getStr(obj, "redirect_url", "");
+                ParsedVkHost parsed = parseVkHostInput(redirectUrl);
+                if (parsed == null) return null;
+                String cookiesJson = "";
+                if (obj.has("cookies") && obj.get("cookies").isJsonArray()) {
+                    JsonArray arr = obj.getAsJsonArray("cookies");
+                    if (!arr.isEmpty()) {
+                        cookiesJson = GSON.toJson(arr);
+                    }
+                }
+                return new WebViewVkOutput(parsed, cookiesJson);
+            } catch (Exception ignored) {}
+        }
+
+        ParsedVkHost plain = parseVkHostInput(trimmed);
+        return plain == null ? null : new WebViewVkOutput(plain, "");
+    }
+
+    /** Извлекает access_token (и опционально user_id/expires_in/secret) из redirect-ссылки или сырого токена. */
     public static ParsedVkHost parseVkHostInput(String rawInput) {
         if (rawInput == null) return null;
         String input = rawInput.trim();
@@ -152,23 +184,32 @@ public final class VkAuthClient {
         return new ParsedVkHost(token, secret, userId, expiresAt);
     }
 
-    // ==================== Нативный вход логин + пароль + 2FA + капча (VkAuthService.cpp) ====================
+    // ==================== Нативный вход VK Android (2274003) + ecosystem.checkOtp / Push ====================
 
     public static LoginResult startLogin(LoginSession s, String rawLogin, String password) {
+        return startLogin(s, rawLogin, password, "", false);
+    }
+
+    public static LoginResult startLogin(LoginSession s, String rawLogin, String password,
+                                         String initialCode, boolean preferPush) {
         s.login = normalizeLogin(rawLogin);
         if (s.login.isEmpty()) return new LoginResult.Error("Введите телефон или email VK");
         s.savedPassword = password == null ? "" : password;
-        s.savedCode = "";
+        s.savedCode = preferPush ? "" : (initialCode == null ? "" : initialCode.trim());
         s.sid = "";
         s.validationSid = "";
         s.flowName = "";
         s.verificationMethod = "";
         s.needPassword = false;
+        s.preferPush = preferPush;
         s.preferPasswordless = false;
+        s.otpVerified = false;
+        s.canSkipPassword = false;
         s.captchaFromTokenStep = false;
         s.lastCaptchaSid = "";
         s.lastCaptchaKey = "";
         s.lastSuccessToken = "";
+        s.availableMethods.clear();
 
         try {
             ensureAnonymToken(s);
@@ -178,20 +219,53 @@ public final class VkAuthClient {
         }
     }
 
+    /** Отправляет Push-код в мобильное приложение VK для беспарольного входа (2274003 + secret). */
+    public static LoginResult requestPushCode(LoginSession s, String rawLogin, String password) {
+        String norm = normalizeLogin(rawLogin);
+        if (s.sid.isEmpty() || (!norm.isEmpty() && !norm.equals(s.login))) {
+            return startLogin(s, rawLogin, password, "", true);
+        }
+        try {
+            ensureAnonymToken(s);
+            String targetSid = !s.validationSid.isEmpty() ? s.validationSid : s.sid;
+            boolean sent = sendEcosystemOtp(s, "push", targetSid);
+            if (!sent) {
+                // Попробуем SMS, если push для аккаунта недоступен
+                if (s.availableMethods.contains("sms") && sendEcosystemOtp(s, "sms", targetSid)) {
+                    s.verificationMethod = "sms";
+                    s.otpVerified = false;
+                    s.savedCode = "";
+                    return new LoginResult.CodeRequired("SMS", s.sid, "");
+                }
+                return new LoginResult.Error("VK не смог отправить Push-код (проверьте вход в приложение VK на телефоне)");
+            }
+            s.verificationMethod = "push";
+            s.otpVerified = false;
+            s.savedCode = "";
+            return new LoginResult.CodeRequired("Push в приложении VK", s.sid, "");
+        } catch (Exception e) {
+            return new LoginResult.Error("Ошибка отправки Push-кода: " + safeMsg(e));
+        }
+    }
+
     public static LoginResult submitPassword(LoginSession s, String password) {
         s.savedPassword = password == null ? "" : password;
-        if (!s.verificationMethod.isEmpty() && !"password".equals(s.verificationMethod) && s.savedCode.isEmpty()) {
-            return new LoginResult.CodeRequired(s.verificationMethod, s.sid, "");
+        if (!s.otpVerified && !s.verificationMethod.isEmpty() && !"password".equals(s.verificationMethod)) {
+            if (s.savedCode.isEmpty()) {
+                return new LoginResult.CodeRequired(describeMethod(s.verificationMethod), s.sid, "");
+            }
+            return verifyOtpAndRequestToken(s, s.savedCode);
         }
+        s.preferPasswordless = false;
         return requestToken(s);
     }
 
     public static LoginResult submitCode(LoginSession s, String code) {
-        s.savedCode = code == null ? "" : code.trim();
-        if (s.needPassword && s.savedPassword.isEmpty()) {
-            return new LoginResult.PasswordRequired(s.sid);
+        String trimmed = code == null ? "" : code.trim();
+        if (trimmed.isEmpty()) {
+            return new LoginResult.Error("Введите 6-значный код подтверждения");
         }
-        return requestToken(s);
+        return verifyOtpAndRequestToken(s, trimmed);
     }
 
     public static LoginResult submitCaptcha(LoginSession s, String captchaKey) {
@@ -204,6 +278,30 @@ public final class VkAuthClient {
         } catch (Exception e) {
             return new LoginResult.Error("Ошибка сети при повторной проверке аккаунта: " + safeMsg(e));
         }
+    }
+
+    static String sendOtpMethodFor(String verificationMethod) {
+        if (verificationMethod == null) return null;
+        return switch (verificationMethod) {
+            case "push" -> "ecosystem.sendOtpPush";
+            case "sms" -> "ecosystem.sendOtpSms";
+            case "email" -> "ecosystem.sendOtpEmail";
+            case "callreset" -> "ecosystem.sendOtpCallReset";
+            default -> null;
+        };
+    }
+
+    private static String describeMethod(String method) {
+        if (method == null || method.isEmpty()) return "2FA";
+        return switch (method) {
+            case "codegen" -> "Google Authenticator / 2FA";
+            case "push" -> "Push в приложении VK";
+            case "sms" -> "SMS";
+            case "callreset" -> "последние цифры звонка";
+            case "email" -> "код из Email";
+            case "reserve_code" -> "резервный код";
+            default -> method;
+        };
     }
 
     private static void ensureAnonymToken(LoginSession s) throws Exception {
@@ -229,6 +327,7 @@ public final class VkAuthClient {
         params.put("flow_type", "auth_without_password");
         params.put("sak_version", "1.112");
         params.put("api_id", VkDeviceProfile.CLIENT_ID);
+        params.put("client_id", VkDeviceProfile.CLIENT_ID);
         if (s.trustedHash != null && !s.trustedHash.isEmpty()) {
             params.put("accounts_trusted_hashes", s.trustedHash);
         }
@@ -276,37 +375,182 @@ public final class VkAuthClient {
         s.needPassword = getBool(nextStep, "need_password", false);
         String phoneMask = getStr(resp, "phone_mask", "");
 
-        LOGGER.info("VkAuth: validateAccount ok flow={}, method={}, need_password={}",
-            s.flowName, s.verificationMethod, s.needPassword);
+        fetchVerificationMethods(s);
 
-        // В соответствии с нативным Android-клиентом VK (VK_ANDROID_AUTH_FLOW.md §4):
-        // ориентируемся ТОЛЬКО на verification_method == "password" и флаг next_step.need_password,
-        // НЕ проверяя flow_name.contains("password") (т.к. VK отдаёт flow_name="need_password_and_validation"
-        // при need_password=false, разрешая беспарольный вход по 2FA/Push/SMS без лимита паролей).
-        boolean passwordRequired = shouldRequirePassword(s.verificationMethod, s.needPassword);
+        LOGGER.info("VkAuth: validateAccount ok flow={}, method={}, need_password={}, available={}",
+            s.flowName, s.verificationMethod, s.needPassword, s.availableMethods);
 
-        // Case 1: Беспарольный вход (2FA codegen / push / sms / callreset / email без пароля)
-        if (!passwordRequired && !s.verificationMethod.isEmpty()) {
-            s.preferPasswordless = true;
-            if (s.savedCode.isEmpty()) {
-                return new LoginResult.CodeRequired(s.verificationMethod, s.sid, phoneMask);
+        // Если пользователь нажал «Push» (или пароль не введён, а TOTP codegen без пароля не пустит и доступен push):
+        if (s.preferPush && !s.sid.isEmpty()) {
+            if (sendEcosystemOtp(s, "push", s.sid)) {
+                s.verificationMethod = "push";
+                s.savedCode = "";
+                return new LoginResult.CodeRequired("Push в приложении VK", s.sid, phoneMask);
             }
-            return requestToken(s);
         }
 
-        // Case 2: Сервер явно требует пароль
+        // Если следующий шаг — OTP/2FA (codegen, push, sms, email, callreset, reserve_code)
+        if (!s.verificationMethod.isEmpty() && !"password".equals(s.verificationMethod)) {
+            // Для push/sms/email/callreset нужно явно запросить отправку кода через ecosystem.sendOtp*
+            if (sendOtpMethodFor(s.verificationMethod) != null) {
+                sendEcosystemOtp(s, s.verificationMethod, s.sid);
+            }
+            if (!s.savedCode.isEmpty()) {
+                return verifyOtpAndRequestToken(s, s.savedCode);
+            }
+            return new LoginResult.CodeRequired(describeMethod(s.verificationMethod), s.sid, phoneMask);
+        }
+
+        // Обычный вход по паролю без предварительного OTP
         s.preferPasswordless = false;
         if (s.savedPassword.isEmpty()) {
             return new LoginResult.PasswordRequired(s.sid);
         }
-        if (!s.verificationMethod.isEmpty() && !"password".equals(s.verificationMethod) && s.savedCode.isEmpty()) {
-            return new LoginResult.CodeRequired(s.verificationMethod, s.sid, phoneMask);
-        }
         return requestToken(s);
     }
 
-    static boolean shouldRequirePassword(String verificationMethod, boolean needPassword) {
-        return "password".equals(verificationMethod) || needPassword;
+    private static void fetchVerificationMethods(LoginSession s) {
+        if (s.sid.isEmpty()) return;
+        try {
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("v", VkDeviceProfile.API_VERSION_AUTH);
+            params.put("client_id", VkDeviceProfile.CLIENT_ID);
+            params.put("api_id", VkDeviceProfile.CLIENT_ID);
+            params.put("sid", s.sid);
+            params.put("device_id", s.deviceId);
+            params.put("anonymous_token", s.anonymToken);
+            params.put("lang", "ru");
+            params.put("https", "1");
+
+            JsonObject root = postForm(
+                VkDeviceProfile.API_BASE + "/method/ecosystem.getVerificationMethods",
+                params, s.anonymToken
+            );
+            if (root.has("response") && root.get("response").isJsonObject()) {
+                JsonObject resp = root.getAsJsonObject("response");
+                if (resp.has("methods") && resp.get("methods").isJsonArray()) {
+                    for (JsonElement el : resp.getAsJsonArray("methods")) {
+                        if (el.isJsonObject()) {
+                            String name = getStr(el.getAsJsonObject(), "name", "");
+                            if (!name.isEmpty()) s.availableMethods.add(name);
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.debug("VkAuth: getVerificationMethods skipped: {}", e.getMessage());
+        }
+    }
+
+    private static boolean sendEcosystemOtp(LoginSession s, String method, String sidToUse) {
+        String apiMethod = sendOtpMethodFor(method);
+        if (apiMethod == null || sidToUse == null || sidToUse.isEmpty()) return false;
+        try {
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("v", VkDeviceProfile.API_VERSION_AUTH);
+            params.put("client_id", VkDeviceProfile.CLIENT_ID);
+            params.put("api_id", VkDeviceProfile.CLIENT_ID);
+            params.put("sid", sidToUse);
+            params.put("device_id", s.deviceId);
+            params.put("anonymous_token", s.anonymToken);
+            params.put("lang", "ru");
+            params.put("https", "1");
+
+            JsonObject root = postForm(VkDeviceProfile.API_BASE + "/method/" + apiMethod, params, s.anonymToken);
+            if (root.has("error")) {
+                LOGGER.warn("VkAuth: {} error: {}", apiMethod, extractError(root));
+                return false;
+            }
+            if (root.has("response") && root.get("response").isJsonObject()) {
+                JsonObject resp = root.getAsJsonObject("response");
+                String updatedSid = getStr(resp, "sid", "");
+                if (!updatedSid.isEmpty()) s.sid = updatedSid;
+            }
+            LOGGER.info("VkAuth: {} sent successfully", apiMethod);
+            return true;
+        } catch (Exception e) {
+            LOGGER.warn("VkAuth: {} exception: {}", apiMethod, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Ключевой шаг современного VK ID (как в vk_api._pass_confirmation_code):
+     * подтверждает 6-значный код через ecosystem.checkOtp, получает верифицированный sid
+     * и флаг can_skip_password, после чего запрашивает токен VK Android (2274003).
+     */
+    private static LoginResult verifyOtpAndRequestToken(LoginSession s, String code) {
+        s.savedCode = code;
+        String activeSid = !s.validationSid.isEmpty() ? s.validationSid : s.sid;
+
+        // Если это старый validation_sid напрямую из /oauth/token need_validation — шлём сразу в /oauth/token
+        if (!s.validationSid.isEmpty()) {
+            return requestToken(s);
+        }
+
+        try {
+            ensureAnonymToken(s);
+            String method = s.verificationMethod.isEmpty() ? "codegen" : s.verificationMethod;
+            Map<String, String> params = new LinkedHashMap<>();
+            params.put("v", VkDeviceProfile.API_VERSION_AUTH);
+            params.put("client_id", VkDeviceProfile.CLIENT_ID);
+            params.put("api_id", VkDeviceProfile.CLIENT_ID);
+            params.put("sid", activeSid);
+            params.put("device_id", s.deviceId);
+            params.put("code", code);
+            params.put("verification_method", method);
+            params.put("anonymous_token", s.anonymToken);
+            params.put("lang", "ru");
+            params.put("https", "1");
+
+            JsonObject root = postForm(VkDeviceProfile.API_BASE + "/method/ecosystem.checkOtp", params, s.anonymToken);
+            if (root.has("error") && root.get("error").isJsonObject()) {
+                JsonObject err = root.getAsJsonObject("error");
+                int errCode = getInt(err, "error_code", 0);
+                if (errCode == 14) {
+                    s.captchaFromTokenStep = false;
+                    s.lastCaptchaSid = getIdStr(err, "captcha_sid");
+                    return new LoginResult.CaptchaRequired(
+                        getStr(err, "redirect_uri", ""),
+                        getStr(err, "captcha_img", ""),
+                        s.lastCaptchaSid
+                    );
+                }
+                // Фолбэк только если метод не поддерживается данным sid
+                if (errCode == 3) {
+                    return requestToken(s);
+                }
+                s.savedCode = "";
+                String msg = extractError(root);
+                LOGGER.warn("VkAuth: ecosystem.checkOtp rejected (method={}): {}", method, msg);
+                return new LoginResult.Error("Код не принят VK: " + msg);
+            }
+
+            if (root.has("response") && root.get("response").isJsonObject()) {
+                JsonObject resp = root.getAsJsonObject("response");
+                String newSid = getStr(resp, "sid", s.sid);
+                if (!newSid.isEmpty()) s.sid = newSid;
+                s.canSkipPassword = getBool(resp, "can_skip_password", false);
+                s.otpVerified = true;
+                LOGGER.info("VkAuth: ecosystem.checkOtp ok method={}, can_skip_password={}, keys={}",
+                    method, s.canSkipPassword, resp.keySet());
+
+                if (s.canSkipPassword) {
+                    s.preferPasswordless = true;
+                    return requestToken(s);
+                }
+
+                // TOTP (Google Authenticator) подтверждён, но VK требует пароль как первый фактор
+                s.preferPasswordless = false;
+                if (s.savedPassword.isEmpty()) {
+                    return new LoginResult.PasswordRequired(s.sid);
+                }
+                return requestToken(s);
+            }
+            return requestToken(s);
+        } catch (Exception e) {
+            return new LoginResult.Error("Ошибка проверки кода VK: " + safeMsg(e));
+        }
     }
 
     static String selectGrantType(String verificationMethod, boolean preferPasswordless, String savedPassword) {
@@ -358,7 +602,7 @@ public final class VkAuthClient {
             } else if ("without_password".equals(grantType)) {
                 params.put("password", "");
             }
-            if (!s.savedCode.isEmpty()) {
+            if (!s.otpVerified && !s.savedCode.isEmpty()) {
                 params.put("code", s.savedCode);
             }
 
@@ -391,10 +635,11 @@ public final class VkAuthClient {
                     String valType = getStr(root, "validation_type", "2fa");
                     if (valType.isEmpty()) valType = "2fa";
                     s.verificationMethod = valType;
+                    s.otpVerified = false;
                     s.savedCode = "";
                     String mask = getStr(root, "phone_mask", "");
                     LOGGER.info("VkAuth: 2FA required ({})", valType);
-                    return new LoginResult.CodeRequired(valType, s.validationSid, mask);
+                    return new LoginResult.CodeRequired(describeMethod(valType), s.validationSid, mask);
                 }
 
                 String desc = getStr(root, "error_description", "");
@@ -402,25 +647,30 @@ public final class VkAuthClient {
                     desc = getStr(root.getAsJsonObject("ban_info"), "message", "");
                 }
                 if (desc.isEmpty()) desc = extractError(root);
-                String lowerDesc = desc.toLowerCase(java.util.Locale.ROOT);
+                String lowerDesc = desc.toLowerCase(Locale.ROOT);
 
-                // Если without_password вернул запрос пароля — переключаемся на пароль
+                // Если пароль временно заблокирован антибрут-лимитом VK — автоматически переключаем на Push без пароля!
+                if ("password".equals(grantType)
+                    && (lowerDesc.contains("слишком много попыток") || lowerDesc.contains("too many"))) {
+                    if (sendEcosystemOtp(s, "push", s.sid)) {
+                        s.verificationMethod = "push";
+                        s.otpVerified = false;
+                        s.canSkipPassword = false;
+                        s.savedCode = "";
+                        LOGGER.info("VkAuth: password rate-limited, switched automatically to Push OTP");
+                        return new LoginResult.CodeRequired("Push в VK (лимит пароля — введите код из пуша)", s.sid, "");
+                    }
+                }
+
+                // Если without_password запросил пароль — запрашиваем или пробуем сохранённый
                 if (!"password".equals(grantType) && ("need_password".equals(errStr)
-                    || lowerDesc.contains("need_password") || lowerDesc.contains("введите пароль"))) {
+                    || lowerDesc.contains("need_password") || lowerDesc.contains("введите пароль")
+                    || lowerDesc.contains("неправильный логин или пароль"))) {
                     s.preferPasswordless = false;
-                    s.needPassword = true;
                     if (allowFallback && !s.savedPassword.isEmpty()) {
                         return requestTokenInternal(s, false);
                     }
                     return new LoginResult.PasswordRequired(sidToUse);
-                }
-
-                // Если вход по паролю заблокирован лимитом попыток, но уже есть 2FA-код — пробуем without_password
-                if ("password".equals(grantType) && allowFallback && !s.savedCode.isEmpty()
-                    && (lowerDesc.contains("слишком много попыток") || lowerDesc.contains("too many"))) {
-                    LOGGER.info("VkAuth: password grant rate-limited, retrying without_password with 2FA code");
-                    s.preferPasswordless = true;
-                    return requestTokenInternal(s, false);
                 }
 
                 s.savedCode = "";
@@ -449,8 +699,6 @@ public final class VkAuthClient {
         }
     }
 
-    // ==================== QR-авторизация (Android client_id = 2274003) ====================
-
     public static String fetchAnonymToken(String deviceId) throws Exception {
         return fetchAnonymTokenWithExpiry(deviceId)[0];
     }
@@ -475,163 +723,211 @@ public final class VkAuthClient {
         throw new IllegalStateException("Не удалось получить анонимный токен VK: " + err);
     }
 
-    public static QrSession startQrAuth(String deviceId) throws Exception {
-        String anonymToken = fetchAnonymToken(deviceId);
+    // ==================== Автопродление QR/Web-токена по сессионным cookies WebView2 ====================
 
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("device_name", "CustomDiscs Minecraft");
-        params.put("client_id", VkDeviceProfile.CLIENT_ID);
-        params.put("api_id", VkDeviceProfile.CLIENT_ID);
-        params.put("device_id", deviceId);
-        params.put("force_regenerate", "1");
-        params.put("auth_code_flow", "0");
-        params.put("access_token", anonymToken);
-        params.put("anonymous_token", anonymToken);
-        params.put("v", VkDeviceProfile.API_VERSION_AUTH);
-        params.put("lang", "ru");
-        params.put("https", "1");
-
-        JsonObject root = postForm(
-            VkDeviceProfile.API_BASE + "/method/auth.getAuthCode",
-            params,
-            anonymToken
-        );
-        if (root.has("error")) {
-            throw new IllegalStateException("auth.getAuthCode: " + extractError(root));
+    public static WebRefreshResult refreshTokenFromWebCookies(String cookiesJson) {
+        if (cookiesJson == null || cookiesJson.isBlank()) {
+            return new WebRefreshResult(false, "", 0L, "", "Нет сохранённых cookies VK");
         }
-        JsonObject resp = root.has("response") && root.get("response").isJsonObject()
-            ? root.getAsJsonObject("response") : new JsonObject();
-
-        String authHash = getStr(resp, "auth_hash", "");
-        String authUrl = getStr(resp, "auth_url", "");
-        String authCode = getStr(resp, "auth_code", "");
-        int expiresIn = getInt(resp, "expires_in", 180);
-
-        if (authUrl.isEmpty() && !authCode.isEmpty()) {
-            authUrl = "https://id.vk.ru/qr?c=" + enc(authCode);
-        }
-        if (authHash.isEmpty() || authUrl.isEmpty()) {
-            throw new IllegalStateException("VK не вернул данные QR-кода: " + root.keySet());
-        }
-        return new QrSession(authHash, authUrl, authCode, anonymToken, expiresIn);
-    }
-
-    public static QrPollResult pollQrAuth(QrSession session, String deviceId) {
         try {
-            Map<String, String> params = new LinkedHashMap<>();
-            params.put("auth_hash", session.authHash());
-            params.put("client_id", VkDeviceProfile.CLIENT_ID);
-            params.put("api_id", VkDeviceProfile.CLIENT_ID);
-            params.put("device_id", deviceId);
-            params.put("v", VkDeviceProfile.API_VERSION_AUTH);
-            params.put("lang", "ru");
-            params.put("https", "1");
-            params.put("access_token", session.anonymToken());
-            params.put("anonymous_token", session.anonymToken());
+            CookieManager cm = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
+            populateCookieManager(cm, cookiesJson);
 
-            JsonObject root = postForm(
-                VkDeviceProfile.API_BASE + "/method/auth.checkAuthCode",
-                params,
-                session.anonymToken()
-            );
-            if (root.has("error")) {
-                String err = extractError(root);
-                LOGGER.warn("VkAuth QR: checkAuthCode error={}", err);
-                return new QrPollResult.Error(err);
+            HttpClient webClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(12))
+                .cookieHandler(cm)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+
+            // 1) Тихий OAuth-редирект по активной сессии (сохраняет фрагмент #access_token=... в Location!)
+            String curUrl = VkDeviceProfile.VK_WEB_OAUTH_URL;
+            String lastBody = "";
+            for (int hop = 0; hop < 10; hop++) {
+                HttpRequest req = HttpRequest.newBuilder(URI.create(curUrl))
+                    .timeout(Duration.ofSeconds(12))
+                    .header("User-Agent", VkDeviceProfile.UA_WEB)
+                    .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
+                    .GET()
+                    .build();
+                HttpResponse<String> resp = webClient.send(req, HttpResponse.BodyHandlers.ofString());
+                String loc = resp.headers().firstValue("Location").orElse("");
+                if (!loc.isEmpty()) {
+                    ParsedVkHost fromLoc = parseVkHostInput(loc);
+                    if (fromLoc != null && !fromLoc.accessToken().isEmpty()) {
+                        LOGGER.info("VkAuth: WebView session token silently renewed via OAuth redirect");
+                        return new WebRefreshResult(true, fromLoc.accessToken(), fromLoc.expiresAt(),
+                            serializeCookieManager(cm, cookiesJson), "");
+                    }
+                    curUrl = URI.create(curUrl).resolve(loc).toString();
+                    continue;
+                }
+                lastBody = resp.body();
+                break;
             }
-            JsonObject resp = root.has("response") && root.get("response").isJsonObject()
-                ? root.getAsJsonObject("response") : new JsonObject();
-            int status = getInt(resp, "status", 0);
-            if (status >= 2) {
-                LOGGER.info("VkAuth QR: status={}, response keys={}", status, resp.keySet());
-            }
 
-            return switch (status) {
-                case 0 -> new QrPollResult.Pending();
-                case 1 -> new QrPollResult.Scanned();
-                case 2 -> completeQrAuth(session, resp, deviceId);
-                case 3 -> new QrPollResult.Expired("Вход по QR отменён");
-                case 4 -> new QrPollResult.Expired("QR-код истёк, сгенерируйте новый");
-                default -> new QrPollResult.Pending();
-            };
-        } catch (Exception e) {
-            LOGGER.warn("VkAuth QR poll failed: {}", e.getMessage());
-            return new QrPollResult.Error("Сеть: " + safeMsg(e));
-        }
-    }
+            // 2) Seamless connect_internal -> auth.getOauthToken (как в vk_api._api_login)
+            Matcher initM = WINDOW_INIT_RE.matcher(lastBody);
+            if (initM.find()) {
+                try {
+                    JsonObject initJson = JsonParser.parseString(initM.group(1)).getAsJsonObject();
+                    String returnAuthHash = initJson.getAsJsonObject("data")
+                        .getAsJsonObject("hash").get("return_auth").getAsString();
+                    String loginHost = curUrl.contains("vk.ru") ? "https://login.vk.ru" : "https://login.vk.com";
+                    String idOrigin = curUrl.contains("vk.ru") ? "https://id.vk.ru" : "https://id.vk.com";
 
-    private static QrPollResult completeQrAuth(QrSession session, JsonObject resp, String deviceId) throws Exception {
-        String accessToken = getStr(resp, "access_token", "");
-        String userId = getStr(resp, "user_id", "");
-        String trustedHash = getStr(resp, "trusted_hash", "");
-        long expiresAt = parseExpiresAt(resp);
+                    Map<String, String> connForm = new LinkedHashMap<>();
+                    connForm.put("uuid", "");
+                    connForm.put("service_group", "");
+                    connForm.put("return_auth_hash", returnAuthHash);
+                    connForm.put("version", "1");
+                    connForm.put("app_id", VkDeviceProfile.VK_HOST_CLIENT_ID);
 
-        if (accessToken.isEmpty() && resp.has("super_app_token")) {
-            String superAppToken = getStr(resp, "super_app_token", "");
-            if (!superAppToken.isEmpty()) {
-                JsonObject oauth = exchangeSuperAppToken(superAppToken, session.anonymToken(), deviceId);
-                if (oauth.has("access_token")) {
-                    accessToken = getStr(oauth, "access_token", "");
-                    if (userId.isEmpty()) userId = getStr(oauth, "user_id", "");
-                    if (trustedHash.isEmpty()) trustedHash = getStr(oauth, "trusted_hash", "");
-                    expiresAt = parseExpiresAt(oauth);
-                } else {
-                    String err = extractError(oauth);
-                    LOGGER.warn("VkAuth QR: super_app_token exchange failed: {} (keys={})", err, oauth.keySet());
-                    return new QrPollResult.Error(
-                        "Ошибка обмена QR-токена: " + err + " — попробуйте вход по логину/паролю или VKHost"
-                    );
+                    HttpRequest connReq = HttpRequest.newBuilder(URI.create(loginHost + "/?act=connect_internal"))
+                        .timeout(Duration.ofSeconds(12))
+                        .header("User-Agent", VkDeviceProfile.UA_WEB)
+                        .header("Content-Type", "application/x-www-form-urlencoded")
+                        .header("Origin", idOrigin)
+                        .POST(HttpRequest.BodyPublishers.ofString(encodeForm(connForm)))
+                        .build();
+                    JsonObject connResp = JsonParser.parseString(
+                        webClient.send(connReq, HttpResponse.BodyHandlers.ofString()).body()
+                    ).getAsJsonObject();
+                    if ("okay".equals(getStr(connResp, "type", "")) && connResp.has("data")) {
+                        JsonObject data = connResp.getAsJsonObject("data");
+                        String authTok = getStr(data, "access_token", "");
+                        String authUserHash = getStr(data, "auth_user_hash", "");
+                        if (!authTok.isEmpty()) {
+                            Map<String, String> oauthForm = new LinkedHashMap<>();
+                            oauthForm.put("hash", returnAuthHash);
+                            oauthForm.put("auth_user_hash", authUserHash);
+                            oauthForm.put("app_id", VkDeviceProfile.VK_HOST_CLIENT_ID);
+                            oauthForm.put("client_id", VkDeviceProfile.VK_HOST_CLIENT_ID);
+                            oauthForm.put("scope", "audio,offline");
+                            oauthForm.put("access_token", authTok);
+                            oauthForm.put("is_seamless_auth", "1");
+                            oauthForm.put("v", "5.207");
+
+                            HttpRequest oaReq = HttpRequest.newBuilder(URI.create(VkDeviceProfile.API_BASE + "/method/auth.getOauthToken"))
+                                .timeout(Duration.ofSeconds(12))
+                                .header("User-Agent", VkDeviceProfile.UA_WEB)
+                                .header("Content-Type", "application/x-www-form-urlencoded")
+                                .POST(HttpRequest.BodyPublishers.ofString(encodeForm(oauthForm)))
+                                .build();
+                            JsonObject oaRoot = JsonParser.parseString(
+                                webClient.send(oaReq, HttpResponse.BodyHandlers.ofString()).body()
+                            ).getAsJsonObject();
+                            if (oaRoot.has("response") && oaRoot.get("response").isJsonObject()) {
+                                JsonObject r = oaRoot.getAsJsonObject("response");
+                                String newTok = getStr(r, "access_token", "");
+                                if (!newTok.isEmpty()) {
+                                    LOGGER.info("VkAuth: WebView session token renewed via auth.getOauthToken");
+                                    return new WebRefreshResult(true, newTok, parseExpiresAt(r),
+                                        serializeCookieManager(cm, cookiesJson), "");
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    LOGGER.debug("VkAuth: connect_internal fallback skipped: {}", e.getMessage());
                 }
             }
-        }
 
-        if (accessToken.isEmpty()) {
-            LOGGER.warn("VkAuth QR: missing access_token after approval, keys={}", resp.keySet());
-            return new QrPollResult.Error(
-                "VK не выдал access_token (ключи: " + resp.keySet() + ") — используйте логин/пароль или VKHost"
-            );
-        }
+            // 3) Фолбэк через login.vk.{com,ru}/?act=web_token
+            for (String[] pair : new String[][]{
+                {"https://login.vk.com/?act=web_token", "https://vk.com"},
+                {"https://login.vk.ru/?act=web_token", "https://vk.ru"}
+            }) {
+                HttpRequest wtReq = HttpRequest.newBuilder(URI.create(pair[0]))
+                    .timeout(Duration.ofSeconds(12))
+                    .header("User-Agent", VkDeviceProfile.UA_WEB)
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Origin", pair[1])
+                    .header("Referer", pair[1] + "/")
+                    .POST(HttpRequest.BodyPublishers.ofString("version=1&app_id=" + VkDeviceProfile.VK_HOST_CLIENT_ID))
+                    .build();
+                String body = webClient.send(wtReq, HttpResponse.BodyHandlers.ofString()).body();
+                JsonObject wt = JsonParser.parseString(body).getAsJsonObject();
+                JsonObject data = wt.has("data") && wt.get("data").isJsonObject() ? wt.getAsJsonObject("data") : wt;
+                String newTok = getStr(data, "access_token", "");
+                if (!newTok.isEmpty()) {
+                    long exp = 0L;
+                    if (data.has("expires") && !data.get("expires").isJsonNull()) {
+                        try { exp = data.get("expires").getAsLong(); } catch (Exception ignored) {}
+                    }
+                    if (exp <= 0L) exp = parseExpiresAt(data);
+                    LOGGER.info("VkAuth: WebView session token renewed via act=web_token");
+                    return new WebRefreshResult(true, newTok, exp, serializeCookieManager(cm, cookiesJson), "");
+                }
+            }
 
-        String secret = exchangeTokenForSecret(accessToken, deviceId);
-        if (userId.isEmpty()) {
-            ValidationResult vr = validateToken(accessToken, secret);
-            if (vr.ok() && !vr.userId().isEmpty()) userId = vr.userId();
+            return new WebRefreshResult(false, "", 0L, cookiesJson, "Сессия cookies VK истекла — войдите заново через QR");
+        } catch (Exception e) {
+            return new WebRefreshResult(false, "", 0L, cookiesJson, "Ошибка продления по cookies: " + safeMsg(e));
         }
-        return new QrPollResult.Success(new TokenBundle(accessToken, secret, userId, trustedHash, expiresAt));
     }
 
-    private static JsonObject exchangeSuperAppToken(String superAppToken, String anonymToken, String deviceId) throws Exception {
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("grant_type", "super_app_token");
-        params.put("super_app_token", superAppToken);
-        params.put("client_id", VkDeviceProfile.CLIENT_ID);
-        params.put("client_secret", VkDeviceProfile.CLIENT_SECRET);
-        params.put("anonymous_token", anonymToken);
-        params.put("scope", "all");
-        params.put("device_id", deviceId);
-        params.put("v", VkDeviceProfile.API_VERSION_AUTH);
-        params.put("lang", "ru");
-        params.put("https", "1");
+    private static void populateCookieManager(CookieManager cm, String cookiesJson) {
+        JsonArray arr = JsonParser.parseString(cookiesJson).getAsJsonArray();
+        for (JsonElement el : arr) {
+            if (!el.isJsonObject()) continue;
+            JsonObject o = el.getAsJsonObject();
+            String name = getStr(o, "name", "");
+            String val = getStr(o, "value", "");
+            String domain = getStr(o, "domain", ".vk.com");
+            String path = getStr(o, "path", "/");
+            boolean secure = getBool(o, "secure", true);
+            if (name.isEmpty()) continue;
 
-        JsonObject first = postForm(VkDeviceProfile.API_BASE + "/oauth/token", params, null);
-        if (first.has("access_token")) return first;
-
-        // Повтор без scope/anonymous_token на случай internal error со стороны VK OAuth
-        Map<String, String> retry = new LinkedHashMap<>();
-        retry.put("grant_type", "super_app_token");
-        retry.put("super_app_token", superAppToken);
-        retry.put("client_id", VkDeviceProfile.CLIENT_ID);
-        retry.put("client_secret", VkDeviceProfile.CLIENT_SECRET);
-        retry.put("device_id", deviceId);
-        retry.put("v", VkDeviceProfile.API_VERSION_AUTH);
-        retry.put("lang", "ru");
-        retry.put("https", "1");
-        JsonObject second = postForm(VkDeviceProfile.API_BASE + "/oauth/token", retry, null);
-        if (second.has("access_token")) return second;
-        return first.has("error") ? first : second;
+            addCookieForDomain(cm, domain, path, name, val, secure);
+            // Зеркалируем между .vk.com и .vk.ru на случай кросс-доменного редиректа VK ID
+            if (domain.endsWith("vk.com")) {
+                addCookieForDomain(cm, domain.substring(0, domain.length() - 6) + "vk.ru", path, name, val, secure);
+            } else if (domain.endsWith("vk.ru")) {
+                addCookieForDomain(cm, domain.substring(0, domain.length() - 5) + "vk.com", path, name, val, secure);
+            }
+        }
     }
 
-    // ==================== Exchange / Refresh / Validate ====================
+    private static void addCookieForDomain(CookieManager cm, String domain, String path,
+                                           String name, String val, boolean secure) {
+        try {
+            String host = domain.startsWith(".") ? domain.substring(1) : domain;
+            HttpCookie hc = new HttpCookie(name, val);
+            hc.setDomain(domain);
+            hc.setPath(path.isEmpty() ? "/" : path);
+            hc.setSecure(secure);
+            hc.setVersion(0);
+            cm.getCookieStore().add(URI.create("https://" + host), hc);
+        } catch (Exception ignored) {}
+    }
+
+    private static String serializeCookieManager(CookieManager cm, String fallbackJson) {
+        try {
+            List<HttpCookie> cookies = cm.getCookieStore().getCookies();
+            if (cookies.isEmpty()) return fallbackJson;
+            JsonArray arr = new JsonArray();
+            Set<String> seen = new LinkedHashSet<>();
+            for (HttpCookie c : cookies) {
+                if (c.getName() == null || c.getValue() == null || c.getValue().isEmpty()) continue;
+                String dom = c.getDomain() == null ? ".vk.com" : c.getDomain();
+                String path = c.getPath() == null ? "/" : c.getPath();
+                if (!seen.add(dom + "|" + path + "|" + c.getName())) continue;
+                JsonObject o = new JsonObject();
+                o.addProperty("domain", dom);
+                o.addProperty("path", path);
+                o.addProperty("name", c.getName());
+                o.addProperty("value", c.getValue());
+                o.addProperty("secure", c.getSecure());
+                arr.add(o);
+            }
+            return arr.isEmpty() ? fallbackJson : GSON.toJson(arr);
+        } catch (Exception e) {
+            return fallbackJson;
+        }
+    }
+
+    // ==================== Exchange / Refresh (2274003) / Validate ====================
 
     public static String exchangeTokenForSecret(String accessToken, String deviceId) {
         if (accessToken == null || accessToken.isBlank()) return "";
@@ -709,28 +1005,26 @@ public final class VkAuthClient {
             return new ValidationResult(false, "", "Пустой токен VK");
         }
         try {
-            boolean hasSecret = secret != null && !secret.isBlank();
-            String apiVer = hasSecret ? VkDeviceProfile.API_VERSION_AUDIO : VkDeviceProfile.API_VERSION_KATE_FALLBACK;
-            var ordered = java.util.List.of(
+            var ordered = List.of(
                 Map.entry("access_token", accessToken),
-                Map.entry("v", apiVer),
+                Map.entry("v", VkDeviceProfile.API_VERSION_AUDIO),
                 Map.entry("fields", "deactivated"),
                 Map.entry("lang", "ru"),
                 Map.entry("https", "1")
             );
-            String sig = hasSecret ? VkDeviceProfile.calculateSig("users.get", ordered, secret) : "";
+            String sig = VkDeviceProfile.calculateSig("users.get", ordered, secret);
             Map<String, String> params = new LinkedHashMap<>();
             for (var e : ordered) params.put(e.getKey(), e.getValue());
             if (!sig.isEmpty()) params.put("sig", sig);
 
-            HttpRequest.Builder reqB = HttpRequest.newBuilder(URI.create(VkDeviceProfile.API_BASE + "/method/users.get"))
+            HttpRequest req = HttpRequest.newBuilder(URI.create(VkDeviceProfile.API_BASE + "/method/users.get"))
                 .timeout(Duration.ofSeconds(12))
                 .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("User-Agent", hasSecret ? VkDeviceProfile.UA_AUDIO : VkDeviceProfile.UA_KATE);
-            if (hasSecret) {
-                reqB.header("x-vk-android-client", "new").header("x-screen", "nowhere");
-            }
-            HttpRequest req = reqB.POST(HttpRequest.BodyPublishers.ofString(encodeForm(params))).build();
+                .header("User-Agent", VkDeviceProfile.UA_AUDIO)
+                .header("x-vk-android-client", "new")
+                .header("x-screen", "nowhere")
+                .POST(HttpRequest.BodyPublishers.ofString(encodeForm(params)))
+                .build();
             String body = HTTP.send(req, HttpResponse.BodyHandlers.ofString()).body();
             JsonObject root = JsonParser.parseString(body).getAsJsonObject();
             if (root.has("error")) {
@@ -819,7 +1113,12 @@ public final class VkAuthClient {
     }
 
     private static String getStr(JsonObject obj, String key, String def) {
-        return obj.has(key) && !obj.get(key).isJsonNull() ? obj.get(key).getAsString() : def;
+        if (!obj.has(key) || obj.get(key).isJsonNull()) return def;
+        try {
+            return obj.get(key).getAsString();
+        } catch (Exception e) {
+            return def;
+        }
     }
 
     private static String getIdStr(JsonObject obj, String key) {
