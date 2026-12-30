@@ -81,6 +81,18 @@ class AuthParsersTest {
     void generatesYouTubeSapisidHash() {
         String auth = YouTubeExtractor.generateSapisidHash("SID=1; SAPISID=my_secret_sid; OTHER=2", "https://www.youtube.com");
         assertTrue(auth.matches("^SAPISIDHASH \\d+_[0-9a-f]{40}$"), "Unexpected auth header: " + auth);
+
+        // SAPISID должен иметь приоритет даже если __Secure-1PAPISID / __Secure-3PAPISID идут раньше,
+        // а заголовок должен включать SAPISIDHASH + SAPISID1PHASH + SAPISID3PHASH (как в Chrome).
+        String fullAuth = YouTubeExtractor.generateSapisidHash(
+            "__Secure-3PAPISID=p3val; __Secure-1PAPISID=p1val; SAPISID=mainval; SID=1",
+            "https://music.youtube.com"
+        );
+        assertTrue(fullAuth.contains("SAPISIDHASH "), "Missing SAPISIDHASH: " + fullAuth);
+        assertTrue(fullAuth.contains("SAPISID1PHASH "), "Missing SAPISID1PHASH: " + fullAuth);
+        assertTrue(fullAuth.contains("SAPISID3PHASH "), "Missing SAPISID3PHASH: " + fullAuth);
+        String[] tokens = fullAuth.split(" ");
+        assertEquals(6, tokens.length, "Expected 3 scheme+hash pairs: " + fullAuth);
         assertEquals("", YouTubeExtractor.generateSapisidHash("SID=only", "https://www.youtube.com"));
     }
 

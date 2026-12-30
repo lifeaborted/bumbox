@@ -673,16 +673,37 @@ public final class YouTubeExtractor {
         }
     }
 
-    /** Генерация SAPISIDHASH для авторизованных запросов с YouTube cookies (порт YouTubeClient.cpp). */
+    private static String extractCookieValue(String cookies, String name) {
+        if (cookies == null || cookies.isBlank()) return "";
+        String prefix = name + "=";
+        for (String part : cookies.split(";")) {
+            String trimmed = part.trim();
+            if (trimmed.startsWith(prefix)) {
+                return trimmed.substring(prefix.length()).trim();
+            }
+        }
+        return "";
+    }
+
+    /** Генерация SAPISIDHASH (+ SAPISID1PHASH / SAPISID3PHASH, как Chrome) для авторизованных запросов с YouTube cookies. */
     public static String generateSapisidHash(String cookies, String origin) {
         if (cookies == null || cookies.isBlank()) return "";
-        Matcher m = SAPISID_RE.matcher(cookies);
-        if (!m.find()) return "";
-        String sapisid = m.group(1).trim();
-        if (sapisid.isEmpty()) return "";
+        String sapisid = extractCookieValue(cookies, "SAPISID");
+        String p1 = extractCookieValue(cookies, "__Secure-1PAPISID");
+        String p3 = extractCookieValue(cookies, "__Secure-3PAPISID");
+        String primary = !sapisid.isEmpty() ? sapisid : (!p3.isEmpty() ? p3 : p1);
+        if (primary.isEmpty()) return "";
+
         long ts = Instant.now().getEpochSecond();
-        String hash = sha1Hex(ts + " " + sapisid + " " + origin);
-        return "SAPISIDHASH " + ts + "_" + hash;
+        List<String> parts = new ArrayList<>(3);
+        parts.add("SAPISIDHASH " + ts + "_" + sha1Hex(ts + " " + primary + " " + origin));
+        if (!p1.isEmpty()) {
+            parts.add("SAPISID1PHASH " + ts + "_" + sha1Hex(ts + " " + p1 + " " + origin));
+        }
+        if (!p3.isEmpty()) {
+            parts.add("SAPISID3PHASH " + ts + "_" + sha1Hex(ts + " " + p3 + " " + origin));
+        }
+        return String.join(" ", parts);
     }
 
     public static String generateWebPoTokenFallback() {

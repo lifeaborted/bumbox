@@ -40,6 +40,7 @@ constexpr const wchar_t* kVkCookieOrigins[] = {
 constexpr int kIdCaptureBtn = 1001;
 constexpr int kIdResetBtn = 1002;
 constexpr int kTopBarHeight = 38;
+constexpr UINT kMsgCloseWindow = WM_APP + 1;
 
 template <typename T>
 struct ComPtr {
@@ -83,7 +84,7 @@ template <typename Iface, typename Arg1, typename Arg2>
 class Callback2 final : public Iface {
 public:
     using Fn = std::function<HRESULT(Arg1, Arg2)>;
-    explicit Callback2(Fn fn) : fn_(std::move(fn)) {}
+    Callback2(REFIID iid, Fn fn) : iid_(iid), fn_(std::move(fn)) {}
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refCount_; }
     ULONG STDMETHODCALLTYPE Release() override {
         ULONG rc = --refCount_;
@@ -92,27 +93,26 @@ public:
     }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
-        if (IsEqualIID(riid, IID_IUnknown)) {
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, iid_)) {
             *ppv = static_cast<Iface*>(this);
             AddRef();
             return S_OK;
         }
-        // WebView2 calls Invoke directly after registration; return interface for safety.
-        *ppv = static_cast<Iface*>(this);
-        AddRef();
-        return S_OK;
+        *ppv = nullptr;
+        return E_NOINTERFACE;
     }
     HRESULT STDMETHODCALLTYPE Invoke(Arg1 a1, Arg2 a2) override {
         return fn_(a1, a2);
     }
 private:
     std::atomic<ULONG> refCount_{1};
+    IID iid_;
     Fn fn_;
 };
 
 template <typename Iface, typename Arg1, typename Arg2>
-ComPtr<Iface> makeCallback(std::function<HRESULT(Arg1, Arg2)> fn) {
-    return ComPtr<Iface>(new Callback2<Iface, Arg1, Arg2>(std::move(fn)));
+ComPtr<Iface> makeCallback(REFIID iid, std::function<HRESULT(Arg1, Arg2)> fn) {
+    return ComPtr<Iface>(new Callback2<Iface, Arg1, Arg2>(iid, std::move(fn)));
 }
 
 std::wstring takeCoTaskString(LPWSTR p) {
@@ -275,6 +275,7 @@ struct AppState {
     bool capturingVk = false;
     bool finished = false;
     bool succeeded = false;
+    bool smokeTest = false;
 
     const wchar_t* startUrl() const {
         if (mode == L"yandex") return kYandexAuthUrl;
@@ -341,7 +342,7 @@ struct AppState {
                 WriteFile(hOut, "\n", 1, &written, nullptr);
             }
         }
-        DestroyWindow(hwnd);
+        PostMessageW(hwnd, kMsgCloseWindow, 0, 0);
     }
 
     void readCookiesFromList(ICoreWebView2CookieList* list, std::vector<CookieEntry>& out) {
@@ -403,6 +404,7 @@ struct AppState {
 
         const wchar_t* origin = kVkCookieOrigins[originIdx];
         auto handler = makeCallback<ICoreWebView2GetCookiesCompletedHandler, HRESULT, ICoreWebView2CookieList*>(
+            IID_ICoreWebView2GetCookiesCompletedHandler,
             [this, originIdx, redirectUrl = std::move(redirectUrl),
              collected = std::move(collected), seen = std::move(seen)](HRESULT hr, ICoreWebView2CookieList* list) mutable -> HRESULT {
                 if (SUCCEEDED(hr) && list) {
@@ -457,6 +459,7 @@ struct AppState {
     void checkYouTubeSignedInHint() {
         if (finished || !cookieManager) return;
         auto h1 = makeCallback<ICoreWebView2GetCookiesCompletedHandler, HRESULT, ICoreWebView2CookieList*>(
+            IID_ICoreWebView2GetCookiesCompletedHandler,
             [this](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
                 std::vector<CookieEntry> cookies;
                 if (SUCCEEDED(hr) && list) readCookiesFromList(list, cookies);
@@ -465,6 +468,7 @@ struct AppState {
                     return S_OK;
                 }
                 auto h2 = makeCallback<ICoreWebView2GetCookiesCompletedHandler, HRESULT, ICoreWebView2CookieList*>(
+                    IID_ICoreWebView2GetCookiesCompletedHandler,
                     [this](HRESULT hr2, ICoreWebView2CookieList* list2) -> HRESULT {
                         std::vector<CookieEntry> cookies2;
                         if (SUCCEEDED(hr2) && list2) readCookiesFromList(list2, cookies2);
@@ -483,16 +487,19 @@ struct AppState {
 
     void captureYouTubeCookiesStep(size_t step, std::map<std::wstring, std::wstring> merged) {
         static constexpr const wchar_t* kOrigins[] = {
-            L"https://google.com",
             L"https://www.youtube.com",
             L"https://music.youtube.com"
         };
         if (finished || !cookieManager) return;
-        if (step >= 3) {
-            if (merged.find(L"SAPISID") == merged.end() &&
-                merged.find(L"__Secure-1PAPISID") == merged.end() &&
-                merged.find(L"__Secure-3PAPISID") == merged.end()) {
-                setStatus(L"Сначала войдите в аккаунт Google/YouTube Music (SAPISID не найден)");
+        if (step >= 2) {
+            bool hasSapisid = (merged.find(L"SAPISID") != merged.end()
+                || merged.find(L"__Secure-1PAPISID") != merged.end()
+                || merged.find(L"__Secure-3PAPISID") != merged.end());
+            bool hasSession = (merged.find(L"SID") != merged.end()
+                || merged.find(L"__Secure-1PSID") != merged.end()
+                || merged.find(L"__Secure-3PSID") != merged.end());
+            if (!hasSapisid || !hasSession) {
+                setStatus(L"Сначала войдите в аккаунт на music.youtube.com (сессия YouTube не найдена)");
                 return;
             }
             std::wstring header;
@@ -506,6 +513,7 @@ struct AppState {
             return;
         }
         auto handler = makeCallback<ICoreWebView2GetCookiesCompletedHandler, HRESULT, ICoreWebView2CookieList*>(
+            IID_ICoreWebView2GetCookiesCompletedHandler,
             [this, step, merged = std::move(merged)](HRESULT hr, ICoreWebView2CookieList* list) mutable -> HRESULT {
                 if (SUCCEEDED(hr) && list) {
                     std::vector<CookieEntry> batch;
@@ -537,6 +545,7 @@ struct AppState {
         SHCreateDirectoryExW(nullptr, userData.c_str(), nullptr);
 
         auto envHandler = makeCallback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, HRESULT, ICoreWebView2Environment*>(
+            IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
             [this](HRESULT hr, ICoreWebView2Environment* createdEnv) -> HRESULT {
                 if (FAILED(hr) || !createdEnv) {
                     wchar_t msg[256];
@@ -544,18 +553,21 @@ struct AppState {
                         L"Ошибка WebView2 (установите Microsoft Edge WebView2 Runtime): 0x%08lX",
                         static_cast<unsigned long>(hr));
                     setStatus(msg);
+                    if (smokeTest) PostMessageW(hwnd, kMsgCloseWindow, 0, 0);
                     return S_OK;
                 }
                 env.reset(createdEnv);
                 env->AddRef();
 
                 auto ctrlHandler = makeCallback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, HRESULT, ICoreWebView2Controller*>(
+                    IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
                     [this](HRESULT hr2, ICoreWebView2Controller* createdCtrl) -> HRESULT {
                         if (FAILED(hr2) || !createdCtrl) {
                             wchar_t msg[256];
                             std::swprintf(msg, 256, L"Ошибка создания WebView2-контроллера: 0x%08lX",
                                 static_cast<unsigned long>(hr2));
                             setStatus(msg);
+                            if (smokeTest) PostMessageW(hwnd, kMsgCloseWindow, 0, 0);
                             return S_OK;
                         }
                         controller.reset(createdCtrl);
@@ -563,6 +575,7 @@ struct AppState {
                         controller->get_CoreWebView2(webview.put());
                         if (!webview) {
                             setStatus(L"Не удалось получить интерфейс CoreWebView2");
+                            if (smokeTest) PostMessageW(hwnd, kMsgCloseWindow, 0, 0);
                             return S_OK;
                         }
 
@@ -571,11 +584,34 @@ struct AppState {
                             wv2->get_CookieManager(cookieManager.put());
                         }
 
+                        if (smokeTest) {
+                            if (!cookieManager) {
+                                PostMessageW(hwnd, kMsgCloseWindow, 0, 0);
+                                return S_OK;
+                            }
+                            auto smokeCb = makeCallback<ICoreWebView2GetCookiesCompletedHandler, HRESULT, ICoreWebView2CookieList*>(
+                                IID_ICoreWebView2GetCookiesCompletedHandler,
+                                [this](HRESULT hrSmoke, ICoreWebView2CookieList*) -> HRESULT {
+                                    if (SUCCEEDED(hrSmoke)) {
+                                        completeWithResult("SMOKE_OK");
+                                    } else {
+                                        PostMessageW(hwnd, kMsgCloseWindow, 0, 0);
+                                    }
+                                    return S_OK;
+                                }
+                            );
+                            if (FAILED(cookieManager->GetCookies(L"https://vk.com", smokeCb.get()))) {
+                                PostMessageW(hwnd, kMsgCloseWindow, 0, 0);
+                            }
+                            return S_OK;
+                        }
+
                         layoutControls();
                         controller->put_IsVisible(TRUE);
 
                         EventRegistrationToken token{};
                         auto newWinHandler = makeCallback<ICoreWebView2NewWindowRequestedEventHandler, ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs*>(
+                            IID_ICoreWebView2NewWindowRequestedEventHandler,
                             [this](ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) -> HRESULT {
                                 if (mode != L"youtube" && args) {
                                     LPWSTR pUri = nullptr;
@@ -593,6 +629,7 @@ struct AppState {
                         webview->add_NewWindowRequested(newWinHandler.get(), &token);
 
                         auto navStartHandler = makeCallback<ICoreWebView2NavigationStartingEventHandler, ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs*>(
+                            IID_ICoreWebView2NavigationStartingEventHandler,
                             [this](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
                                 if (args) {
                                     LPWSTR pUri = nullptr;
@@ -606,6 +643,7 @@ struct AppState {
                         webview->add_NavigationStarting(navStartHandler.get(), &token);
 
                         auto srcChangedHandler = makeCallback<ICoreWebView2SourceChangedEventHandler, ICoreWebView2*, ICoreWebView2SourceChangedEventArgs*>(
+                            IID_ICoreWebView2SourceChangedEventHandler,
                             [this](ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
                                 if (sender) {
                                     LPWSTR pSrc = nullptr;
@@ -619,6 +657,7 @@ struct AppState {
                         webview->add_SourceChanged(srcChangedHandler.get(), &token);
 
                         auto navDoneHandler = makeCallback<ICoreWebView2NavigationCompletedEventHandler, ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs*>(
+                            IID_ICoreWebView2NavigationCompletedEventHandler,
                             [this](ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs*) -> HRESULT {
                                 if (!sender) return S_OK;
                                 LPWSTR pSrc = nullptr;
@@ -629,6 +668,7 @@ struct AppState {
                                 checkRedirectUrl(src);
                                 if (mode == L"vk" && !finished && !capturingVk && containsIgnoreCase(src, L"/blank.html")) {
                                     auto jsHandler = makeCallback<ICoreWebView2ExecuteScriptCompletedHandler, HRESULT, LPCWSTR>(
+                                        IID_ICoreWebView2ExecuteScriptCompletedHandler,
                                         [this](HRESULT hrJs, LPCWSTR resultJson) -> HRESULT {
                                             if (SUCCEEDED(hrJs) && resultJson) {
                                                 std::wstring href = unescapeJsonString(resultJson);
@@ -663,6 +703,7 @@ struct AppState {
                 L"Ошибка запуска WebView2 (установите Microsoft Edge WebView2 Runtime): 0x%08lX",
                 static_cast<unsigned long>(hr));
             setStatus(msg);
+            if (smokeTest) PostMessageW(hwnd, kMsgCloseWindow, 0, 0);
         }
     }
 };
@@ -733,6 +774,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             break;
+        case kMsgCloseWindow:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_CLOSE:
+            if (g_state) g_state->finished = true;
+            DestroyWindow(hwnd);
+            return 0;
         case WM_DESTROY:
             if (g_state) {
                 if (g_state->controller) g_state->controller->Close();
@@ -781,6 +829,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                 state.mode = toLowerW(argv[++i]);
             } else if (arg == L"--out" && i + 1 < argc) {
                 state.outFile = argv[++i];
+            } else if (arg == L"--smoke-test") {
+                state.smokeTest = true;
             }
         }
         LocalFree(argv);
@@ -818,7 +868,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
         return 1;
     }
 
-    ShowWindow(hwnd, nCmdShow);
+    ShowWindow(hwnd, state.smokeTest ? SW_HIDE : nCmdShow);
     UpdateWindow(hwnd);
     state.initWebView();
 

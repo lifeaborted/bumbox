@@ -302,7 +302,7 @@ public class AuthScreen extends Screen {
                 if (pass.isEmpty()) {
                     vkLoginBtn.active = true;
                     vkPushBtn.active = true;
-                    statusText = "Введите пароль VK (или нажмите «Push» для входа по коду без пароля)";
+                    statusText = "Введите пароль VK (или нажмите «QR» для входа без пароля)";
                     setFocused(vkPassBox);
                     return;
                 }
@@ -350,8 +350,8 @@ public class AuthScreen extends Screen {
                     captchaRedirectUri = "";
                     openCaptchaBtn.visible = false;
                     statusText = sess.otpVerified
-                        ? "Код 2FA подтверждён! Введите пароль и «Далее» (либо нажмите «Push» без пароля)"
-                        : "Введите пароль VK и нажмите «Далее» (либо нажмите «Push» без пароля)";
+                        ? "Код 2FA подтверждён! Введите пароль и «Далее» (либо нажмите «QR» без пароля)"
+                        : "Введите пароль VK и нажмите «Далее» (либо нажмите «QR» без пароля)";
                 }
                 case VkAuthClient.LoginResult.CodeRequired c -> {
                     vkStep = VkStep.CODE;
@@ -398,7 +398,7 @@ public class AuthScreen extends Screen {
                             vkCodeBox.setValue("");
                             setFocused(vkCodeBox);
                         }
-                        statusText = err.message() + " (повторите или нажмите «Push»)";
+                        statusText = err.message() + " (повторите или нажмите «QR»)";
                     } else {
                         resetVkLoginState();
                         statusText = err.message();

@@ -1,6 +1,8 @@
 package com.customdiscs.services;
 
 import net.fabricmc.loader.api.FabricLoader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -18,6 +20,7 @@ import java.util.Optional;
  * вшитый прямо в JAR и автоматически распаковываемый в config/customdiscs/authhelper/.
  */
 public final class WebViewAuthLauncher {
+    private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     public static final String EMBEDDED_RESOURCE = "/assets/customdiscs/bin/win-x64/AuthHelper.exe";
 
     private WebViewAuthLauncher() {}
@@ -120,7 +123,8 @@ public final class WebViewAuthLauncher {
             Process proc = pb.start();
             int exit = proc.waitFor();
             if (exit != 0) {
-                throw new IOException("Окно входа закрыто без получения данных");
+                LOGGER.warn("AuthHelper exited with code {} (mode={})", exit, mode);
+                throw new IOException("Окно входа закрыто без получения данных (код " + exit + ")");
             }
             String result = Files.readString(outFile, StandardCharsets.UTF_8);
             if (result.startsWith("\uFEFF")) {
