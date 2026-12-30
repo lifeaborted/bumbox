@@ -50,7 +50,11 @@ public final class WebViewAuthLauncher {
             if (exit != 0) {
                 throw new IOException("Окно входа закрыто без получения данных");
             }
-            String result = Files.readString(outFile, StandardCharsets.UTF_8).trim();
+            String result = Files.readString(outFile, StandardCharsets.UTF_8);
+            if (result.startsWith("\uFEFF")) {
+                result = result.substring(1);
+            }
+            result = result.trim();
             if (result.isEmpty()) {
                 throw new IOException("AuthHelper не вернул токен/cookies");
             }

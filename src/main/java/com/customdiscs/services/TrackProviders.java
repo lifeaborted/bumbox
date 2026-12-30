@@ -83,20 +83,302 @@ public final class TrackProviders {
         if (cookies.isBlank()) {
             throw new IllegalStateException("Для избранного YouTube нужны cookies (кнопка «Акк.» → Web)");
         }
-        Map<String, String> headers = new LinkedHashMap<>();
-        headers.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36");
-        headers.put("Cookie", cookies);
-        headers.put("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
+        String sapisidAuth = YouTubeExtractor.generateSapisidHash(cookies, "https://music.youtube.com");
 
-        // Сначала пробуем Liked Music (LM), затем общие лайки YouTube (LL)
-        List<FavoriteTrack> list = parseYouTubePlaylistPage("https://www.youtube.com/playlist?list=LM", headers, limit);
+        // 1. Основной метод из YouTubeClient.cpp: InnerTube WEB_REMIX browseId="VLLM" (YouTube Music -> Liked Music)
+        List<FavoriteTrack> list = fetchYouTubeMusicBrowse("VLLM", cookies, sapisidAuth, limit);
+        // 2. Резерв: общие лайкнутые видео (VLLL / playlist?list=LL), если в YouTube Music пусто
         if (list.isEmpty()) {
+            list = fetchYouTubeMusicBrowse("VLLL", cookies, sapisidAuth, limit);
+        }
+        if (list.isEmpty()) {
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("User-Agent", VkDeviceProfile.UA_WEB);
+            headers.put("Cookie", cookies);
+            headers.put("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
             list = parseYouTubePlaylistPage("https://www.youtube.com/playlist?list=LL", headers, limit);
         }
         if (list.isEmpty()) {
-            throw new IOException("Не найдены лайкнутые треки YouTube (проверьте вход в аккаунт)");
+            throw new IOException("Не найдены лайкнутые треки в YouTube Music (проверьте cookies в «Акк.» → Web)");
         }
         return list;
+    }
+
+    /** Точный порт YouTubeClient::FetchLikedMusic (POST music.youtube.com/youtubei/v1/browse, WEB_REMIX + SAPISIDHASH). */
+    private static List<FavoriteTrack> fetchYouTubeMusicBrowse(
+        String browseId, String cookies, String sapisidAuth, int limit
+    ) throws IOException {
+        List<FavoriteTrack> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        String continuation = "";
+
+        for (int page = 0; page < 5 && result.size() < limit; page++) {
+            String endpoint = continuation.isEmpty()
+                ? "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
+                : "https://music.youtube.com/youtubei/v1/browse?continuation="
+                    + URLEncoder.encode(continuation, StandardCharsets.UTF_8) + "&prettyPrint=false";
+
+            JsonObject clientObj = new JsonObject();
+            clientObj.addProperty("clientName", "WEB_REMIX");
+            clientObj.addProperty("clientVersion", "1.20250101.01.00");
+            clientObj.addProperty("hl", "ru");
+            clientObj.addProperty("gl", "US");
+
+            JsonObject contextObj = new JsonObject();
+            contextObj.add("client", clientObj);
+
+            JsonObject payload = new JsonObject();
+            payload.add("context", contextObj);
+            if (continuation.isEmpty()) {
+                payload.addProperty("browseId", browseId);
+            } else {
+                payload.addProperty("continuation", continuation);
+            }
+
+            HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(endpoint))
+                .timeout(Duration.ofSeconds(15))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", VkDeviceProfile.UA_WEB)
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .header("X-Origin", "https://music.youtube.com")
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", "1.20250101.01.00")
+                .header("X-Goog-AuthUser", "0")
+                .header("Accept", "*/*")
+                .header("Cookie", cookies);
+            if (!sapisidAuth.isEmpty()) {
+                rb.header("Authorization", sapisidAuth);
+            }
+
+            try {
+                HttpResponse<String> resp = HTTP.send(
+                    rb.POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build(),
+                    HttpResponse.BodyHandlers.ofString()
+                );
+                if (resp.statusCode() == 401 || resp.statusCode() == 403) {
+                    throw new IOException("Cookies YouTube Music истекли (HTTP " + resp.statusCode() + ") — обновите через «Акк.» → Web");
+                }
+                if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                    LOGGER.warn("YouTube Music browse HTTP {} for {}", resp.statusCode(), browseId);
+                    break;
+                }
+                String body = resp.body();
+                JsonObject root = JsonParser.parseString(body).getAsJsonObject();
+                int before = result.size();
+                parseYtMusicBrowseTracks(root, result, seen, limit);
+
+                if (result.isEmpty() && page == 0 && body.contains("\"key\":\"logged_in\",\"value\":\"0\"")) {
+                    throw new IOException("Cookies YouTube не авторизованы — войдите через «Акк.» → Web и нажмите «Передать cookies»");
+                }
+                if (result.size() == before || result.size() >= limit) {
+                    break;
+                }
+                continuation = extractYtContinuationToken(root);
+                if (continuation.isEmpty()) {
+                    break;
+                }
+            } catch (IOException ioe) {
+                throw ioe;
+            } catch (Exception e) {
+                LOGGER.warn("YouTube Music browse failed for {}: {}", browseId, e.getMessage());
+                break;
+            }
+        }
+        return result;
+    }
+
+    /** Точный порт YouTubeClient::parseTracksFromBrowseResponse (musicResponsiveListItemRenderer + playlistVideoRenderer). */
+    static void parseYtMusicBrowseTracks(JsonElement el, List<FavoriteTrack> out, Set<String> seen, int limit) {
+        if (el == null || out.size() >= limit) return;
+        if (el.isJsonObject()) {
+            JsonObject obj = el.getAsJsonObject();
+
+            if (obj.has("musicResponsiveListItemRenderer") && obj.get("musicResponsiveListItemRenderer").isJsonObject()) {
+                JsonObject r = obj.getAsJsonObject("musicResponsiveListItemRenderer");
+                String vid = image(r, "playlistItemData", "videoId");
+                if (vid.isEmpty()) {
+                    vid = image(r, "navigationEndpoint", "watchEndpoint", "videoId");
+                }
+                if (vid.isEmpty()) {
+                    vid = image(r, "overlay", "musicItemThumbnailOverlayRenderer", "content",
+                        "musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint", "videoId");
+                }
+
+                JsonArray cols = r.has("flexColumns") && r.get("flexColumns").isJsonArray()
+                    ? r.getAsJsonArray("flexColumns") : new JsonArray();
+                if (vid.isEmpty() && !cols.isEmpty() && cols.get(0).isJsonObject()) {
+                    JsonArray runs0 = getYtColumnRuns(cols.get(0).getAsJsonObject(), "musicResponsiveListItemFlexColumnRenderer");
+                    if (!runs0.isEmpty() && runs0.get(0).isJsonObject()) {
+                        vid = image(runs0.get(0).getAsJsonObject(), "navigationEndpoint", "watchEndpoint", "videoId");
+                    }
+                }
+
+                if (!vid.isEmpty() && seen.add(vid)) {
+                    String title = "";
+                    if (!cols.isEmpty() && cols.get(0).isJsonObject()) {
+                        JsonArray runs0 = getYtColumnRuns(cols.get(0).getAsJsonObject(), "musicResponsiveListItemFlexColumnRenderer");
+                        if (!runs0.isEmpty() && runs0.get(0).isJsonObject()) {
+                            title = image(runs0.get(0).getAsJsonObject(), "text");
+                        }
+                    }
+
+                    String artist = "";
+                    int dur = 0;
+                    for (int i = 1; i < cols.size(); i++) {
+                        if (!cols.get(i).isJsonObject()) continue;
+                        JsonArray runs = getYtColumnRuns(cols.get(i).getAsJsonObject(), "musicResponsiveListItemFlexColumnRenderer");
+                        for (JsonElement rv : runs) {
+                            if (!rv.isJsonObject()) continue;
+                            String t = image(rv.getAsJsonObject(), "text").trim();
+                            if (t.isEmpty() || "•".equals(t) || "-".equals(t)
+                                || "Song".equalsIgnoreCase(t) || "Песня".equalsIgnoreCase(t)
+                                || "Video".equalsIgnoreCase(t) || "Видео".equalsIgnoreCase(t)) {
+                                continue;
+                            }
+                            int parsedDur = parseColonDuration(t);
+                            if (parsedDur > 0) {
+                                dur = parsedDur;
+                            } else if (artist.isEmpty()) {
+                                artist = t;
+                            }
+                        }
+                    }
+
+                    if (dur == 0 && r.has("fixedColumns") && r.get("fixedColumns").isJsonArray()) {
+                        for (JsonElement fc : r.getAsJsonArray("fixedColumns")) {
+                            if (!fc.isJsonObject()) continue;
+                            JsonArray fRuns = getYtColumnRuns(fc.getAsJsonObject(), "musicResponsiveListItemFixedColumnRenderer");
+                            for (JsonElement fr : fRuns) {
+                                if (!fr.isJsonObject()) continue;
+                                int parsedDur = parseColonDuration(image(fr.getAsJsonObject(), "text").trim());
+                                if (parsedDur > 0) {
+                                    dur = parsedDur;
+                                    break;
+                                }
+                            }
+                            if (dur > 0) break;
+                        }
+                    }
+
+                    String cover = "";
+                    if (r.has("thumbnail") && r.get("thumbnail").isJsonObject()) {
+                        JsonObject mtr = r.getAsJsonObject("thumbnail");
+                        if (mtr.has("musicThumbnailRenderer") && mtr.get("musicThumbnailRenderer").isJsonObject()) {
+                            JsonObject th = mtr.getAsJsonObject("musicThumbnailRenderer");
+                            if (th.has("thumbnail") && th.get("thumbnail").isJsonObject()) {
+                                JsonObject inner = th.getAsJsonObject("thumbnail");
+                                if (inner.has("thumbnails") && inner.get("thumbnails").isJsonArray()) {
+                                    JsonArray thumbs = inner.getAsJsonArray("thumbnails");
+                                    if (!thumbs.isEmpty() && thumbs.get(thumbs.size() - 1).isJsonObject()) {
+                                        cover = image(thumbs.get(thumbs.size() - 1).getAsJsonObject(), "url");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (cover.isEmpty()) {
+                        cover = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
+                    }
+
+                    out.add(new FavoriteTrack(
+                        "youtube",
+                        "https://www.youtube.com/watch?v=" + vid,
+                        artist.isEmpty() ? "YouTube Music" : artist,
+                        title.isEmpty() ? vid : title,
+                        dur,
+                        0xFF3333,
+                        cover
+                    ));
+                }
+                return;
+            }
+
+            if (obj.has("playlistVideoRenderer") && obj.get("playlistVideoRenderer").isJsonObject()) {
+                JsonObject vr = obj.getAsJsonObject("playlistVideoRenderer");
+                String vid = image(vr, "videoId");
+                if (!vid.isEmpty() && seen.add(vid)) {
+                    String title = extractYtText(vr.get("title"));
+                    String author = extractYtText(vr.get("shortBylineText"));
+                    int dur = 0;
+                    try {
+                        String ls = image(vr, "lengthSeconds");
+                        if (!ls.isEmpty()) dur = Integer.parseInt(ls);
+                    } catch (NumberFormatException ignored) {}
+                    if (dur == 0) {
+                        dur = parseColonDuration(extractYtText(vr.get("lengthText")).trim());
+                    }
+                    out.add(new FavoriteTrack(
+                        "youtube",
+                        "https://www.youtube.com/watch?v=" + vid,
+                        author.isEmpty() ? "YouTube" : author,
+                        title.isEmpty() ? vid : title,
+                        dur,
+                        0xFF3333,
+                        "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg"
+                    ));
+                }
+                return;
+            }
+
+            for (var entry : obj.entrySet()) {
+                parseYtMusicBrowseTracks(entry.getValue(), out, seen, limit);
+                if (out.size() >= limit) return;
+            }
+        } else if (el.isJsonArray()) {
+            for (JsonElement child : el.getAsJsonArray()) {
+                parseYtMusicBrowseTracks(child, out, seen, limit);
+                if (out.size() >= limit) return;
+            }
+        }
+    }
+
+    private static JsonArray getYtColumnRuns(JsonObject colWrapper, String rendererKey) {
+        if (!colWrapper.has(rendererKey) || !colWrapper.get(rendererKey).isJsonObject()) return new JsonArray();
+        JsonObject rend = colWrapper.getAsJsonObject(rendererKey);
+        if (!rend.has("text") || !rend.get("text").isJsonObject()) return new JsonArray();
+        JsonObject txt = rend.getAsJsonObject("text");
+        return txt.has("runs") && txt.get("runs").isJsonArray() ? txt.getAsJsonArray("runs") : new JsonArray();
+    }
+
+    private static int parseColonDuration(String s) {
+        if (s == null || s.indexOf(':') <= 0) return 0;
+        String[] parts = s.split(":");
+        try {
+            if (parts.length == 2) {
+                return Integer.parseInt(parts[0].trim()) * 60 + Integer.parseInt(parts[1].trim());
+            } else if (parts.length == 3) {
+                return Integer.parseInt(parts[0].trim()) * 3600
+                    + Integer.parseInt(parts[1].trim()) * 60
+                    + Integer.parseInt(parts[2].trim());
+            }
+        } catch (NumberFormatException ignored) {}
+        return 0;
+    }
+
+    private static String extractYtContinuationToken(JsonElement el) {
+        if (el == null) return "";
+        if (el.isJsonObject()) {
+            JsonObject obj = el.getAsJsonObject();
+            if (obj.has("continuationCommand") && obj.get("continuationCommand").isJsonObject()) {
+                String tok = image(obj.getAsJsonObject("continuationCommand"), "token");
+                if (!tok.isEmpty()) return tok;
+            }
+            if (obj.has("nextContinuationData") && obj.get("nextContinuationData").isJsonObject()) {
+                String tok = image(obj.getAsJsonObject("nextContinuationData"), "continuation");
+                if (!tok.isEmpty()) return tok;
+            }
+            for (var entry : obj.entrySet()) {
+                String res = extractYtContinuationToken(entry.getValue());
+                if (!res.isEmpty()) return res;
+            }
+        } else if (el.isJsonArray()) {
+            for (JsonElement child : el.getAsJsonArray()) {
+                String res = extractYtContinuationToken(child);
+                if (!res.isEmpty()) return res;
+            }
+        }
+        return "";
     }
 
     private static List<FavoriteTrack> parseYouTubePlaylistPage(String url, Map<String, String> headers, int limit) {
@@ -112,50 +394,11 @@ public final class TrackProviders {
             JsonObject root = JsonParser.parseString(jsonStr).getAsJsonObject();
             List<FavoriteTrack> result = new ArrayList<>();
             Set<String> seen = new HashSet<>();
-            collectYtPlaylistVideos(root, result, seen, limit);
+            parseYtMusicBrowseTracks(root, result, seen, limit);
             return result;
         } catch (Exception e) {
             LOGGER.warn("YouTube favorites parse failed for {}: {}", url, e.getMessage());
             return List.of();
-        }
-    }
-
-    private static void collectYtPlaylistVideos(JsonElement el, List<FavoriteTrack> out, Set<String> seen, int limit) {
-        if (el == null || out.size() >= limit) return;
-        if (el.isJsonObject()) {
-            JsonObject obj = el.getAsJsonObject();
-            if (obj.has("playlistVideoRenderer") && obj.get("playlistVideoRenderer").isJsonObject()) {
-                JsonObject vr = obj.getAsJsonObject("playlistVideoRenderer");
-                String vid = image(vr, "videoId");
-                if (!vid.isEmpty() && seen.add(vid)) {
-                    String title = extractYtText(vr.get("title"));
-                    String author = extractYtText(vr.get("shortBylineText"));
-                    int dur = 0;
-                    try {
-                        String ls = image(vr, "lengthSeconds");
-                        if (!ls.isEmpty()) dur = Integer.parseInt(ls);
-                    } catch (NumberFormatException ignored) {}
-                    out.add(new FavoriteTrack(
-                        "youtube",
-                        "https://www.youtube.com/watch?v=" + vid,
-                        author.isEmpty() ? "YouTube" : author,
-                        title.isEmpty() ? vid : title,
-                        dur,
-                        0xFF3333,
-                        "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg"
-                    ));
-                }
-                return;
-            }
-            for (var entry : obj.entrySet()) {
-                collectYtPlaylistVideos(entry.getValue(), out, seen, limit);
-                if (out.size() >= limit) return;
-            }
-        } else if (el.isJsonArray()) {
-            for (JsonElement child : el.getAsJsonArray()) {
-                collectYtPlaylistVideos(child, out, seen, limit);
-                if (out.size() >= limit) return;
-            }
         }
     }
 

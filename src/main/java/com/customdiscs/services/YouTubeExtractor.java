@@ -88,7 +88,7 @@ public final class YouTubeExtractor {
      */
     public static String normalizeCookiesInput(String rawInput) {
         if (rawInput == null) return "";
-        String trimmed = rawInput.trim();
+        String trimmed = rawInput.startsWith("\uFEFF") ? rawInput.substring(1).trim() : rawInput.trim();
         if (trimmed.isEmpty()) return "";
 
         String content = trimmed;

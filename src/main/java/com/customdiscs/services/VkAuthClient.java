@@ -50,7 +50,7 @@ public final class VkAuthClient {
         .followRedirects(HttpClient.Redirect.NORMAL)
         .build();
 
-    private static final Pattern TOKEN_PARAM = Pattern.compile("(?:^|[#?&])access_token=([^&#\\s]+)");
+    private static final Pattern TOKEN_PARAM = Pattern.compile("(?:^|[#?&])access_token=([A-Za-z0-9._-]+)");
     private static final Pattern EXPIRES_PARAM = Pattern.compile("(?:^|[#?&])expires_in=(\\d+)");
     private static final Pattern USER_ID_PARAM = Pattern.compile("(?:^|[#?&])user_id=(\\d+)");
     private static final Pattern SECRET_PARAM = Pattern.compile("(?:^|[#?&])secret=([^&#\\s]+)");
@@ -130,7 +130,7 @@ public final class VkAuthClient {
     /** Разбирает JSON-ответ AuthHelper.exe ({redirect_url, cookies}) либо обычную redirect-ссылку / токен. */
     public static WebViewVkOutput parseWebViewVkOutput(String rawInput) {
         if (rawInput == null) return null;
-        String trimmed = rawInput.trim();
+        String trimmed = stripBom(rawInput).trim();
         if (trimmed.isEmpty()) return null;
 
         if (trimmed.startsWith("{")) {
@@ -147,7 +147,9 @@ public final class VkAuthClient {
                     }
                 }
                 return new WebViewVkOutput(parsed, cookiesJson);
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                LOGGER.warn("VkAuth: failed to parse WebView JSON output: {}", e.getMessage());
+            }
         }
 
         ParsedVkHost plain = parseVkHostInput(trimmed);
@@ -157,14 +159,15 @@ public final class VkAuthClient {
     /** Извлекает access_token (и опционально user_id/expires_in/secret) из redirect-ссылки или сырого токена. */
     public static ParsedVkHost parseVkHostInput(String rawInput) {
         if (rawInput == null) return null;
-        String input = rawInput.trim();
+        String input = stripBom(rawInput).trim().replace("\\u0026", "&");
         if (input.isEmpty()) return null;
 
         Matcher tm = TOKEN_PARAM.matcher(input);
         String token;
         if (tm.find()) {
             token = urlDecode(tm.group(1)).trim();
-        } else if (!input.contains("://") && !input.contains("=") && !input.contains(" ") && input.length() >= 20) {
+        } else if (!input.contains("://") && !input.contains("=") && !input.contains(" ")
+            && !input.contains("\"") && !input.contains("{") && input.length() >= 20) {
             token = input;
         } else {
             return null;
@@ -1018,7 +1021,12 @@ public final class VkAuthClient {
             String body = HTTP.send(req, HttpResponse.BodyHandlers.ofString()).body();
             JsonObject root = JsonParser.parseString(body).getAsJsonObject();
             if (root.has("error")) {
-                return new ValidationResult(false, "", extractError(root));
+                String err = extractError(root);
+                LOGGER.warn("VkAuth: validateToken failed (len={}, prefix={}): {}",
+                    accessToken.length(),
+                    accessToken.substring(0, Math.min(6, accessToken.length())),
+                    err);
+                return new ValidationResult(false, "", err);
             }
             if (root.has("response") && root.get("response").isJsonArray()) {
                 JsonArray users = root.getAsJsonArray("response");
@@ -1137,6 +1145,13 @@ public final class VkAuthClient {
         } catch (Exception e) {
             return def;
         }
+    }
+
+    private static String stripBom(String s) {
+        if (s == null) return "";
+        int i = 0;
+        while (i < s.length() && s.charAt(i) == '\uFEFF') i++;
+        return i == 0 ? s : s.substring(i);
     }
 
     private static String safeMsg(Throwable t) {

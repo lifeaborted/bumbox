@@ -517,7 +517,7 @@ public class AuthScreen extends Screen {
 
         Thread.ofVirtual().start(() -> {
             String secret = parsed.secret();
-            if (secret.isEmpty()) {
+            if (secret.isEmpty() && !"qr_webview".equals(sourceTag) && !"vkhost".equals(sourceTag)) {
                 secret = VkAuthClient.exchangeTokenForSecret(parsed.accessToken(), deviceId);
             }
             VkAuthClient.ValidationResult vr = VkAuthClient.validateToken(parsed.accessToken(), secret);

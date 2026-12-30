@@ -177,5 +177,8 @@ public record TokenStore(
     public boolean hasYoutubeCookies() { return !youtubeCookies.isBlank(); }
     public boolean hasSoundcloudProfile() { return !soundcloudProfile.isBlank(); }
 
-    private static String nonNull(String s) { return s == null ? "" : s; }
+    private static String nonNull(String s) {
+        if (s == null) return "";
+        return s.startsWith("\uFEFF") ? s.substring(1).trim() : s;
+    }
 }

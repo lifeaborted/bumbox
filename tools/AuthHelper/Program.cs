@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -21,7 +22,13 @@ static class Program
         "https://oauth.vk.com/authorize?client_id=6287487&display=page&redirect_uri=https://oauth.vk.com/blank.html&scope=audio,offline&response_type=token&v=5.131";
     private const string YandexAuthUrl =
         "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d";
-    private const string YouTubeUrl = "https://www.youtube.com/";
+    private const string YouTubeUrl = "https://music.youtube.com/";
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     private static readonly string[] VkCookieOrigins =
     [
@@ -254,7 +261,7 @@ static class Program
                     }
                 }
                 var payload = new VkAuthPayload(redirectUrl, list);
-                string json = JsonSerializer.Serialize(payload);
+                string json = JsonSerializer.Serialize(payload, JsonOpts);
                 CompleteWithResult(json);
             }
             catch
@@ -268,8 +275,10 @@ static class Program
         {
             try
             {
-                var cookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync("https://www.youtube.com");
-                bool signedIn = cookies.Any(c => c.Name == "SAPISID" || c.Name == "__Secure-3PAPISID");
+                var ytmCookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync("https://music.youtube.com");
+                var ytCookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync("https://www.youtube.com");
+                bool signedIn = ytmCookies.Concat(ytCookies)
+                    .Any(c => c.Name == "SAPISID" || c.Name == "__Secure-1PAPISID" || c.Name == "__Secure-3PAPISID");
                 if (signedIn)
                 {
                     _statusLabel.Text = "Вход обнаружен! Нажмите «Передать cookies», чтобы сохранить их в моде.";
@@ -283,8 +292,9 @@ static class Program
             if (_finished) return;
             try
             {
-                var ytCookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync("https://www.youtube.com");
                 var googleCookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync("https://google.com");
+                var ytCookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync("https://www.youtube.com");
+                var ytmCookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync("https://music.youtube.com");
 
                 var merged = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var c in googleCookies)
@@ -295,10 +305,16 @@ static class Program
                 {
                     if (!string.IsNullOrEmpty(c.Name)) merged[c.Name] = c.Value ?? "";
                 }
-
-                if (!merged.ContainsKey("SAPISID") && !merged.ContainsKey("__Secure-3PAPISID"))
+                foreach (var c in ytmCookies)
                 {
-                    _statusLabel.Text = "Сначала войдите в аккаунт Google/YouTube (SAPISID не найден)";
+                    if (!string.IsNullOrEmpty(c.Name)) merged[c.Name] = c.Value ?? "";
+                }
+
+                if (!merged.ContainsKey("SAPISID") &&
+                    !merged.ContainsKey("__Secure-1PAPISID") &&
+                    !merged.ContainsKey("__Secure-3PAPISID"))
+                {
+                    _statusLabel.Text = "Сначала войдите в аккаунт Google/YouTube Music (SAPISID не найден)";
                     return;
                 }
 
@@ -322,7 +338,7 @@ static class Program
                 {
                     var dir = Path.GetDirectoryName(_outFile);
                     if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                    File.WriteAllText(_outFile, result, Encoding.UTF8);
+                    File.WriteAllText(_outFile, result, Utf8NoBom);
                 }
                 else
                 {

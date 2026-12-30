@@ -154,6 +154,92 @@ class AuthParsersTest {
         assertTrue(VkAuthClient.isFinalVkOAuthRedirect(
             "https://oauth.vk.com/blank.html#access_token=vk1.a.real_user_token&expires_in=86400&user_id=12345"
         ));
+
+        // Регрессионный тест: UTF-8 BOM (\uFEFF) + экранирование \u0026 из .NET System.Text.Json
+        // НЕ должны склеивать хвост JSON с access_token и вызывать invalid access_token (4)!
+        String bomEscapedPayload = "\uFEFF{\"redirect_url\":\"https://oauth.vk.com/blank.html#access_token=vk1.a.clean_token_ABC-123_xyz\\u0026expires_in=86400\\u0026user_id=777\",\"cookies\":[{\"domain\":\".vk.com\",\"path\":\"/\",\"name\":\"remixsid\",\"value\":\"sid_val\",\"secure\":true}]}";
+        VkAuthClient.WebViewVkOutput bomOut = VkAuthClient.parseWebViewVkOutput(bomEscapedPayload);
+        assertNotNull(bomOut);
+        assertEquals("vk1.a.clean_token_ABC-123_xyz", bomOut.parsed().accessToken());
+        assertEquals("777", bomOut.parsed().userId());
+        assertTrue(bomOut.parsed().expiresAt() > 0L);
+        assertTrue(bomOut.webCookiesJson().contains("sid_val"));
+    }
+
+    @Test
+    void parsesYouTubeMusicWebRemixLikedTracks() {
+        String webRemixBrowseJson = """
+            {
+              "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                  "tabs": [{
+                    "tabRenderer": {
+                      "content": {
+                        "sectionListRenderer": {
+                          "contents": [{
+                            "musicPlaylistShelfRenderer": {
+                              "contents": [{
+                                "musicResponsiveListItemRenderer": {
+                                  "playlistItemData": { "videoId": "QYh6mYIJG2Y" },
+                                  "flexColumns": [
+                                    {
+                                      "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": { "runs": [{ "text": "7 rings" }] }
+                                      }
+                                    },
+                                    {
+                                      "musicResponsiveListItemFlexColumnRenderer": {
+                                        "text": {
+                                          "runs": [
+                                            { "text": "Ariana Grande" },
+                                            { "text": " • " },
+                                            { "text": "thank u, next" }
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  ],
+                                  "fixedColumns": [
+                                    {
+                                      "musicResponsiveListItemFixedColumnRenderer": {
+                                        "text": { "runs": [{ "text": "2:59" }] }
+                                      }
+                                    }
+                                  ],
+                                  "thumbnail": {
+                                    "musicThumbnailRenderer": {
+                                      "thumbnail": {
+                                        "thumbnails": [
+                                          { "url": "https://lh3.googleusercontent.com/small", "width": 60 },
+                                          { "url": "https://lh3.googleusercontent.com/large", "width": 544 }
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              }]
+                            }
+                          }]
+                        }
+                      }
+                    }
+                  }]
+                }
+              }
+            }
+            """;
+        var root = com.google.gson.JsonParser.parseString(webRemixBrowseJson);
+        java.util.List<TrackProviders.FavoriteTrack> list = new java.util.ArrayList<>();
+        TrackProviders.parseYtMusicBrowseTracks(root, list, new java.util.HashSet<>(), 50);
+
+        assertEquals(1, list.size());
+        TrackProviders.FavoriteTrack t = list.get(0);
+        assertEquals("youtube", t.source());
+        assertEquals("https://www.youtube.com/watch?v=QYh6mYIJG2Y", t.url());
+        assertEquals("7 rings", t.title());
+        assertEquals("Ariana Grande", t.artist());
+        assertEquals(179, t.durationSec());
+        assertEquals("https://lh3.googleusercontent.com/large", t.artwork());
     }
 
     @Test
