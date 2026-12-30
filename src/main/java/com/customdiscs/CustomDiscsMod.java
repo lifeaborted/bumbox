@@ -18,6 +18,7 @@ import com.customdiscs.item.RecordedDiscItem;
 import com.customdiscs.item.WallCover;
 import com.customdiscs.menu.BoomboxMenu;
 import com.customdiscs.network.DiscNetworking;
+import com.customdiscs.network.LiveAudioServerRelay;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.serialization.Codec;
 import net.fabricmc.api.ModInitializer;
@@ -25,6 +26,7 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.fabric.api.screenhandler.v1.ExtendedScreenHandlerType;
 import net.minecraft.commands.Commands;
@@ -272,8 +274,17 @@ public class CustomDiscsMod implements ModInitializer {
         ServerLifecycleEvents.SERVER_STARTING.register(server ->
             DiscCacheManager.initServer(server.getWorldPath(LevelResource.ROOT))
         );
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> DiscNetworking.clearQueue());
-        ServerTickEvents.END_SERVER_TICK.register(DiscNetworking::tickServerQueue);
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            DiscNetworking.clearQueue();
+            LiveAudioServerRelay.clearAll();
+        });
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            DiscNetworking.tickServerQueue(server);
+            LiveAudioServerRelay.tick(server);
+        });
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
+            LiveAudioServerRelay.handlePlayerDisconnect(handler.player)
+        );
 
         ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.UploadChunkC2S.TYPE, (payload, ctx) ->
             DiscCacheManager.serverCache().acceptChunk(
@@ -358,6 +369,19 @@ public class CustomDiscsMod implements ModInitializer {
                     be.handleControl(payload.action());
                 }
             })
+        );
+
+        ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.LiveAudioStartC2S.TYPE, (payload, ctx) ->
+            ctx.server().execute(() -> LiveAudioServerRelay.handleStart(ctx.player(), payload))
+        );
+        ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.LiveAudioChunkC2S.TYPE, (payload, ctx) ->
+            ctx.server().execute(() -> LiveAudioServerRelay.handleChunk(ctx.player(), payload))
+        );
+        ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.LiveAudioUpdateC2S.TYPE, (payload, ctx) ->
+            ctx.server().execute(() -> LiveAudioServerRelay.handleUpdate(ctx.player(), payload))
+        );
+        ServerPlayNetworking.registerGlobalReceiver(DiscNetworking.LiveAudioStopC2S.TYPE, (payload, ctx) ->
+            ctx.server().execute(() -> LiveAudioServerRelay.handleStop(ctx.player(), payload.streamId()))
         );
     }
 }

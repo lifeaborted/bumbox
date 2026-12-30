@@ -2,6 +2,8 @@ package com.customdiscs.ui;
 
 import com.customdiscs.audio.BoomboxSoundInstance;
 import com.customdiscs.audio.ClientBoomboxController;
+import com.customdiscs.audio.LiveAudioClientManager;
+import com.customdiscs.audio.LiveAudioTransmitter;
 import com.customdiscs.audio.OnlineStreamEngine;
 import com.customdiscs.block.RecordPlayerBlockEntity;
 import com.customdiscs.block.RecordPlayerMenu;
@@ -178,6 +180,11 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 streamPausedSinceMs = 0L;
             }
             streamSound.setPaused(streamPaused);
+            BlockPos pos = activeStationPos != null ? activeStationPos : menu.blockPos();
+            LiveAudioClientManager.updateActiveTransmit(
+                true, pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5,
+                ClientBoomboxController.volume(), streamPaused
+            );
             return;
         }
         if (menu.discData() != null) {
@@ -250,6 +257,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         streamPausedSinceMs = 0L;
         if (old != null) {
             old.markStopped();
+            LiveAudioClientManager.stopTransmit();
             Minecraft.getInstance().getSoundManager().stop(old);
             RadioHud.stopBoombox();
         }
@@ -321,6 +329,12 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             return;
         }
         sound.setBoomboxVolume(ClientBoomboxController.volume());
+        if (activeStationPos != null) {
+            LiveAudioClientManager.updateActiveTransmit(
+                true, activeStationPos.getX() + 0.5, activeStationPos.getY() + 1.0, activeStationPos.getZ() + 0.5,
+                ClientBoomboxController.volume(), streamPaused
+            );
+        }
         if (sound.decoded() != null && !streamPaused && !mc.getSoundManager().isActive(sound)) {
             List<TrackProviders.FavoriteTrack> list = favorites;
             int prev = activeFavIndex;
@@ -363,8 +377,11 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         OnlineStreamEngine.playAsync(track, nextTrack, ready -> {
             stopStationStream();
             ClientBoomboxController.stopActive();
+            LiveAudioTransmitter tx = LiveAudioClientManager.beginStationTransmit(
+                stationPos, ready.data(), ClientBoomboxController.volume()
+            );
             BoomboxSoundInstance nextSound = new BoomboxSoundInstance(
-                () -> ready.stream(), ClientBoomboxController::equalizer
+                () -> ready.stream(), ClientBoomboxController::equalizer, tx
             );
             nextSound.setPersonal();
             nextSound.setBoomboxVolume(ClientBoomboxController.volume());

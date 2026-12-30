@@ -36,6 +36,7 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
 
     private final SourceFactory sourceFactory;
     private final Supplier<EqualizerState> stateSupplier;
+    private final LiveAudioTransmitter transmitter;
     private volatile BoomboxAudioStream decoded;
     private volatile boolean paused;
     private volatile boolean stopped;
@@ -44,13 +45,26 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
     public BoomboxSoundInstance(Path audioFile, long startTicksOffset,
                                 Supplier<EqualizerState> stateSupplier,
                                 double x, double y, double z) {
-        this(() -> new AdpcmAudioStream(audioFile, Math.max(0L, startTicksOffset)), stateSupplier);
+        this(() -> new AdpcmAudioStream(audioFile, Math.max(0L, startTicksOffset)), stateSupplier, null);
+    }
+
+    public BoomboxSoundInstance(Path audioFile, long startTicksOffset,
+                                Supplier<EqualizerState> stateSupplier,
+                                double x, double y, double z,
+                                LiveAudioTransmitter transmitter) {
+        this(() -> new AdpcmAudioStream(audioFile, Math.max(0L, startTicksOffset)), stateSupplier, transmitter);
     }
 
     public BoomboxSoundInstance(SourceFactory sourceFactory, Supplier<EqualizerState> stateSupplier) {
+        this(sourceFactory, stateSupplier, null);
+    }
+
+    public BoomboxSoundInstance(SourceFactory sourceFactory, Supplier<EqualizerState> stateSupplier,
+                                LiveAudioTransmitter transmitter) {
         super(STREAM_ID, SoundSource.RECORDS, SoundInstance.createUnseededRandom());
         this.sourceFactory = sourceFactory;
         this.stateSupplier = stateSupplier;
+        this.transmitter = transmitter;
         this.x = 0.0;
         this.y = 0.0;
         this.z = 0.0;
@@ -104,6 +118,9 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
 
     public void markStopped() {
         this.stopped = true;
+        if (this.transmitter != null) {
+            this.transmitter.stop();
+        }
     }
 
     @Override
@@ -152,7 +169,7 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
         return CompletableFuture.supplyAsync(() -> {
             try {
                 PcmAudioSource src = sourceFactory.open();
-                BoomboxAudioStream stream = new BoomboxAudioStream(src, stateSupplier);
+                BoomboxAudioStream stream = new BoomboxAudioStream(src, stateSupplier, transmitter);
                 stream.setPaused(paused);
                 this.decoded = stream;
                 return stream;

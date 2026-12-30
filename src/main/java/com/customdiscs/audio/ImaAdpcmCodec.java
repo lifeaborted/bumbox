@@ -26,51 +26,85 @@ public final class ImaAdpcmCodec {
 
     public static byte[] encode(short[] pcm, int sampleRate) {
         int blockCount = (pcm.length + SAMPLES_PER_BLOCK - 1) / SAMPLES_PER_BLOCK;
-        ByteBuffer out = ByteBuffer.allocate(FILE_HEADER_BYTES + blockCount * BLOCK_BYTES)
-            .order(ByteOrder.LITTLE_ENDIAN);
-        out.putInt(MAGIC);
-        out.putInt(sampleRate);
-        out.putInt(pcm.length);
+        byte[] out = new byte[FILE_HEADER_BYTES + blockCount * BLOCK_BYTES];
+        ByteBuffer hdr = ByteBuffer.wrap(out, 0, FILE_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+        hdr.putInt(MAGIC);
+        hdr.putInt(sampleRate);
+        hdr.putInt(pcm.length);
 
         int stepIndex = 0;
         for (int b = 0; b < blockCount; b++) {
             int offset = b * SAMPLES_PER_BLOCK;
             int count = Math.min(SAMPLES_PER_BLOCK, pcm.length - offset);
-            int predictor = pcm[offset];
-
-            out.putShort((short) predictor);
-            out.put((byte) stepIndex);
-            out.put((byte) 0);
-
-            int nibblePos = 0;
-            int packed = 0;
-            for (int i = 1; i < SAMPLES_PER_BLOCK; i++) {
-                int sample = (i < count) ? pcm[offset + i] : predictor;
-                int step = STEP_TABLE[stepIndex];
-                int diff = sample - predictor;
-                int nibble = 0;
-                if (diff < 0) {
-                    nibble = 8;
-                    diff = -diff;
-                }
-                int delta = step >> 3;
-                if (diff >= step) { nibble |= 4; diff -= step; delta += step; }
-                if (diff >= (step >> 1)) { nibble |= 2; diff -= (step >> 1); delta += (step >> 1); }
-                if (diff >= (step >> 2)) { nibble |= 1; delta += (step >> 2); }
-
-                predictor = Math.clamp(predictor + ((nibble & 8) != 0 ? -delta : delta), -32768, 32767);
-                stepIndex = Math.clamp(stepIndex + INDEX_TABLE[nibble], 0, 88);
-
-                if ((nibblePos & 1) == 0) {
-                    packed = nibble & 0x0F;
-                } else {
-                    out.put((byte) (packed | ((nibble & 0x0F) << 4)));
-                }
-                nibblePos++;
-            }
-            out.put((byte) packed);
+            stepIndex = encodeBlock(pcm, offset, count, out, FILE_HEADER_BYTES + b * BLOCK_BYTES, stepIndex);
         }
-        return out.array();
+        return out;
+    }
+
+    /**
+     * Кодирует один самодостаточный блок IMA-ADPCM (до 1024 сэмплов -> 516 байт).
+     * Возвращает обновлённый stepIndex (0..88) для следующего блока.
+     */
+    public static int encodeBlock(short[] pcm, int pcmOffset, int sampleCount,
+                                  byte[] out, int outOffset, int initialStepIndex) {
+        int count = Math.max(0, Math.min(SAMPLES_PER_BLOCK, sampleCount));
+        int stepIndex = Math.clamp(initialStepIndex, 0, 88);
+        int predictor = count > 0 ? pcm[pcmOffset] : 0;
+
+        out[outOffset] = (byte) (predictor & 0xFF);
+        out[outOffset + 1] = (byte) ((predictor >> 8) & 0xFF);
+        out[outOffset + 2] = (byte) stepIndex;
+        out[outOffset + 3] = 0;
+
+        int bytePos = outOffset + 4;
+        int nibblePos = 0;
+        int packed = 0;
+        for (int i = 1; i < SAMPLES_PER_BLOCK; i++) {
+            int sample = (i < count) ? pcm[pcmOffset + i] : predictor;
+            int step = STEP_TABLE[stepIndex];
+            int diff = sample - predictor;
+            int nibble = 0;
+            if (diff < 0) {
+                nibble = 8;
+                diff = -diff;
+            }
+            int delta = step >> 3;
+            if (diff >= step) { nibble |= 4; diff -= step; delta += step; }
+            if (diff >= (step >> 1)) { nibble |= 2; diff -= (step >> 1); delta += (step >> 1); }
+            if (diff >= (step >> 2)) { nibble |= 1; delta += (step >> 2); }
+
+            predictor = Math.clamp(predictor + ((nibble & 8) != 0 ? -delta : delta), -32768, 32767);
+            stepIndex = Math.clamp(stepIndex + INDEX_TABLE[nibble], 0, 88);
+
+            if ((nibblePos & 1) == 0) {
+                packed = nibble & 0x0F;
+            } else {
+                out[bytePos++] = (byte) (packed | ((nibble & 0x0F) << 4));
+            }
+            nibblePos++;
+        }
+        out[bytePos] = (byte) packed;
+        return stepIndex;
+    }
+
+    /**
+     * Кодирует срез PCM в массив полных блоков IMA-ADPCM (без файлового заголовка).
+     * Обновляет stepIndexHolder[0] для плавного продолжения следующего чанка.
+     */
+    public static byte[] encodeBlocks(short[] pcm, int offset, int sampleCount, int[] stepIndexHolder) {
+        if (sampleCount <= 0) return new byte[0];
+        int blockCount = (sampleCount + SAMPLES_PER_BLOCK - 1) / SAMPLES_PER_BLOCK;
+        byte[] out = new byte[blockCount * BLOCK_BYTES];
+        int stepIndex = (stepIndexHolder != null && stepIndexHolder.length > 0) ? stepIndexHolder[0] : 0;
+        for (int b = 0; b < blockCount; b++) {
+            int start = offset + b * SAMPLES_PER_BLOCK;
+            int count = Math.min(SAMPLES_PER_BLOCK, sampleCount - b * SAMPLES_PER_BLOCK);
+            stepIndex = encodeBlock(pcm, start, count, out, b * BLOCK_BYTES, stepIndex);
+        }
+        if (stepIndexHolder != null && stepIndexHolder.length > 0) {
+            stepIndexHolder[0] = stepIndex;
+        }
+        return out;
     }
 
     public static void decodeBlock(byte[] block, int offset, short[] dst, int samplesToRead) {

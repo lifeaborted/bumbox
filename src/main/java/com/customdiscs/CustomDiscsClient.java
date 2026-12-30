@@ -3,6 +3,7 @@ package com.customdiscs;
 
 import com.customdiscs.audio.ClientAudioController;
 import com.customdiscs.audio.ClientBoomboxController;
+import com.customdiscs.audio.LiveAudioClientManager;
 import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.network.DiscNetworking;
@@ -32,7 +33,10 @@ public class CustomDiscsClient implements ClientModInitializer {
         MenuScreens.register(CustomDiscsMod.DISC_RECORDER_MENU, DiscRecorderScreen::new);
         MenuScreens.register(CustomDiscsMod.BOOMBOX_MENU, BoomboxScreen::new);
         MenuScreens.register(CustomDiscsMod.RECORD_PLAYER_MENU, RecordPlayerScreen::new);
-        ClientTickEvents.END_CLIENT_TICK.register(client -> ClientBoomboxController.tick());
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            ClientBoomboxController.tick();
+            LiveAudioClientManager.tick();
+        });
 
         ColorProviderRegistry.ITEM.register((stack, tintIndex) -> {
             if (tintIndex != 1) return 0xFFFFFFFF;
@@ -61,11 +65,24 @@ public class CustomDiscsClient implements ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.StopDiscS2C.TYPE, (payload, ctx) ->
             ctx.client().execute(() -> ClientAudioController.stop(payload.pos()))
         );
+        ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.LiveAudioStartS2C.TYPE, (payload, ctx) ->
+            ctx.client().execute(() -> LiveAudioClientManager.handleStart(payload))
+        );
+        ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.LiveAudioChunkS2C.TYPE, (payload, ctx) ->
+            ctx.client().execute(() -> LiveAudioClientManager.handleChunk(payload))
+        );
+        ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.LiveAudioUpdateS2C.TYPE, (payload, ctx) ->
+            ctx.client().execute(() -> LiveAudioClientManager.handleUpdate(payload))
+        );
+        ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.LiveAudioStopS2C.TYPE, (payload, ctx) ->
+            ctx.client().execute(() -> LiveAudioClientManager.handleStop(payload))
+        );
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
             client.execute(() -> {
                 ClientAudioController.stopAll();
                 ClientBoomboxController.handleDisconnect();
+                LiveAudioClientManager.stopAll();
                 com.customdiscs.ui.CoverRenderer.clear();
                 RecordPlayerCoverTextures.clear();
             })

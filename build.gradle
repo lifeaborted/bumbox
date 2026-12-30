@@ -83,6 +83,7 @@ def verifyJar = tasks.register('verifyJar') {
             'assets/customdiscs/textures/block/record_player_front.png',
             'assets/customdiscs/textures/block/record_player_top.png',
             'assets/customdiscs/textures/block/record_player_vinyl.png',
+            'assets/customdiscs/bin/win-x64/AuthHelper.exe',
             'assets/customdiscs/lang/ru_ru.json',
             'assets/customdiscs/lang/en_us.json',
             'data/customdiscs/recipe/boombox.json',

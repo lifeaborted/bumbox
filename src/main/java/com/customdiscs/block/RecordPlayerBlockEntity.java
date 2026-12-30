@@ -4,6 +4,7 @@ import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.menu.BoomboxMenu;
 import com.customdiscs.network.DiscNetworking;
+import com.customdiscs.network.LiveAudioServerRelay;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -120,6 +121,7 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
             }
             case DiscNetworking.RecordPlayerControlC2S.ACTION_TOGGLE_PAUSE -> {
                 if (list.isEmpty()) return;
+                if (level instanceof ServerLevel sl) LiveAudioServerRelay.stopStationAt(sl, worldPosition);
                 if (!playing) {
                     playing = true;
                     paused = false;
@@ -137,7 +139,10 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
             }
             case DiscNetworking.RecordPlayerControlC2S.ACTION_PREV -> {
                 if (list.isEmpty()) return;
-                if (level instanceof ServerLevel sl) stopListenersOnly(sl, worldPosition);
+                if (level instanceof ServerLevel sl) {
+                    LiveAudioServerRelay.stopStationAt(sl, worldPosition);
+                    stopListenersOnly(sl, worldPosition);
+                }
                 trackIndex = (trackIndex - 1 + list.size()) % list.size();
                 ticksPlayed = 0L;
                 playing = true;
@@ -146,7 +151,10 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
             }
             case DiscNetworking.RecordPlayerControlC2S.ACTION_NEXT -> {
                 if (list.isEmpty()) return;
-                if (level instanceof ServerLevel sl) stopListenersOnly(sl, worldPosition);
+                if (level instanceof ServerLevel sl) {
+                    LiveAudioServerRelay.stopStationAt(sl, worldPosition);
+                    stopListenersOnly(sl, worldPosition);
+                }
                 if (shuffle && list.size() > 1) {
                     int next = RANDOM.nextInt(list.size());
                     if (next == trackIndex) next = (next + 1) % list.size();
@@ -225,6 +233,7 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
 
     private void contentChanged() {
         if (level != null && !level.isClientSide) {
+            if (level instanceof ServerLevel sl) LiveAudioServerRelay.stopStationAt(sl, worldPosition);
             List<DiscTrackData> list = playlist();
             if (!list.isEmpty()) {
                 stopPlayback();
@@ -369,6 +378,7 @@ public final class RecordPlayerBlockEntity extends BlockEntity implements Contai
 
     @Override
     public void setRemoved() {
+        if (level instanceof ServerLevel sl) LiveAudioServerRelay.stopStationAt(sl, worldPosition);
         stopPlayback();
         super.setRemoved();
     }

@@ -153,8 +153,15 @@ public final class ClientBoomboxController {
         float clamped = Math.max(0.0f, Math.min(1.0f, value));
         if (Math.abs(clamped - volume) < 0.0005f) return;
         volume = clamped;
-        BoomboxSoundInstance sound = session == null ? null : session.sound;
-        if (sound != null) sound.setBoomboxVolume(volume);
+        Session s = session;
+        BoomboxSoundInstance sound = s == null ? null : s.sound;
+        if (sound != null) {
+            sound.setBoomboxVolume(volume);
+            LiveAudioClientManager.updateActiveTransmit(
+                sound.isWorldPositioned(), sound.targetX(), sound.targetY(), sound.targetZ(),
+                volume, s.paused
+            );
+        }
         markDirty();
     }
 
@@ -241,6 +248,10 @@ public final class ClientBoomboxController {
             boolean pause = !session.paused;
             session.paused = pause;
             session.sound.setPaused(pause);
+            LiveAudioClientManager.updateActiveTransmit(
+                session.sound.isWorldPositioned(), session.sound.targetX(), session.sound.targetY(), session.sound.targetZ(),
+                volume, pause
+            );
             return;
         }
         startIndex(normalized, 0, boomboxId == null ? "" : boomboxId, null);
@@ -299,10 +310,17 @@ public final class ClientBoomboxController {
         if (mc.player == null || mc.level == null) return;
         BoomboxLocation loc = initialLoc != null ? initialLoc
             : findBoomboxLocation(mc, mc.player, boomboxId, playlist);
-        BoomboxSoundInstance sound = new BoomboxSoundInstance(
-            path, 0L, ClientBoomboxController::equalizer, 0.0, 0.0, 0.0
+        boolean dropped = loc.found() && loc.world();
+        double sx = dropped ? loc.x() : mc.player.getX();
+        double sy = dropped ? loc.y() : (mc.player.getY() + 1.0);
+        double sz = dropped ? loc.z() : mc.player.getZ();
+        LiveAudioTransmitter tx = LiveAudioClientManager.beginBoomboxTransmit(
+            data, dropped, sx, sy, sz, volume
         );
-        if (loc.found() && loc.world()) {
+        BoomboxSoundInstance sound = new BoomboxSoundInstance(
+            path, 0L, ClientBoomboxController::equalizer, 0.0, 0.0, 0.0, tx
+        );
+        if (dropped) {
             sound.setWorldPosition(loc.x(), loc.y(), loc.z());
         } else {
             sound.setPersonal();
@@ -319,7 +337,12 @@ public final class ClientBoomboxController {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || data == null || stream == null) return;
         stopActive();
-        BoomboxSoundInstance sound = new BoomboxSoundInstance(() -> stream, ClientBoomboxController::equalizer);
+        LiveAudioTransmitter tx = LiveAudioClientManager.beginBoomboxTransmit(
+            data, false, mc.player.getX(), mc.player.getY() + 1.0, mc.player.getZ(), volume
+        );
+        BoomboxSoundInstance sound = new BoomboxSoundInstance(
+            () -> stream, ClientBoomboxController::equalizer, tx
+        );
         sound.setPersonal();
         sound.setBoomboxVolume(volume);
         String resolvedId = boomboxId == null ? "" : boomboxId;
@@ -335,6 +358,7 @@ public final class ClientBoomboxController {
             BoomboxSoundInstance sound = session.sound;
             session = null;
             sound.markStopped();
+            LiveAudioClientManager.stopTransmit();
             Minecraft.getInstance().getSoundManager().stop(sound);
         }
     }
@@ -410,9 +434,11 @@ public final class ClientBoomboxController {
                     if (loc.world()) {
                         session.sound.setWorldPosition(loc.x(), loc.y(), loc.z());
                         if (stream != null) stream.setSpatial(true, loc.x(), loc.y(), loc.z());
+                        LiveAudioClientManager.updateActiveTransmit(true, loc.x(), loc.y(), loc.z(), volume, session.paused);
                     } else {
                         session.sound.setPersonal();
                         if (stream != null) stream.setSpatial(false, 0.0, 0.0, 0.0);
+                        LiveAudioClientManager.updateActiveTransmit(false, mc.player.getX(), mc.player.getY() + 1.0, mc.player.getZ(), volume, session.paused);
                     }
                 } else if (--session.inventoryGraceTicks <= 0) {
                     stopActive();

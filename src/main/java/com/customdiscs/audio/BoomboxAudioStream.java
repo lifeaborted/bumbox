@@ -18,6 +18,7 @@ public final class BoomboxAudioStream implements AudioStream {
     private final PcmAudioSource source;
     private final TenBandEqualizer equalizer;
     private final Supplier<EqualizerState> stateSupplier;
+    private final LiveAudioTransmitter transmitter;
     private long appliedRevision = Long.MIN_VALUE;
     private boolean appliedEnabled;
     private volatile boolean paused;
@@ -27,16 +28,25 @@ public final class BoomboxAudioStream implements AudioStream {
 
     public BoomboxAudioStream(Path path, long startTicksOffset, Supplier<EqualizerState> stateSupplier)
             throws IOException {
-        this(new AdpcmAudioStream(path, startTicksOffset), stateSupplier);
+        this(new AdpcmAudioStream(path, startTicksOffset), stateSupplier, null);
     }
 
     public BoomboxAudioStream(PcmAudioSource source, Supplier<EqualizerState> stateSupplier) {
+        this(source, stateSupplier, null);
+    }
+
+    public BoomboxAudioStream(PcmAudioSource source, Supplier<EqualizerState> stateSupplier,
+                              LiveAudioTransmitter transmitter) {
         this.source = source;
         AudioFormat format = source.getFormat();
         this.equalizer = new TenBandEqualizer(
             Math.round(format.getSampleRate()), format.getChannels()
         );
         this.stateSupplier = stateSupplier;
+        this.transmitter = transmitter;
+        if (this.transmitter != null) {
+            this.transmitter.onFormatReady(Math.round(format.getSampleRate()));
+        }
     }
 
     public void setPaused(boolean paused) {
@@ -81,7 +91,10 @@ public final class BoomboxAudioStream implements AudioStream {
             appliedRevision = state.revision();
         }
         appliedEnabled = state.enabled();
-        if (!appliedEnabled) return pcm;
+        if (!appliedEnabled) {
+            if (transmitter != null && pcm.hasRemaining()) transmitter.onPcm(pcm);
+            return pcm;
+        }
 
         int sampleCount = pcm.remaining() / Short.BYTES;
         if (sampleCount == 0) return pcm;
@@ -103,11 +116,13 @@ public final class BoomboxAudioStream implements AudioStream {
             if (value < Short.MIN_VALUE) value = Short.MIN_VALUE;
             pcm.putShort(base + i * Short.BYTES, (short) value);
         }
+        if (transmitter != null && pcm.hasRemaining()) transmitter.onPcm(pcm);
         return pcm;
     }
 
     @Override
     public void close() throws IOException {
+        if (transmitter != null) transmitter.stop();
         source.close();
     }
 }
