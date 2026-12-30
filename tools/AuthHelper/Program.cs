@@ -154,7 +154,19 @@ static class Program
                 _webView.CoreWebView2.SourceChanged += (_, _) => CheckRedirectUrl(_webView.CoreWebView2.Source);
                 _webView.CoreWebView2.NavigationCompleted += async (_, _) =>
                 {
-                    CheckRedirectUrl(_webView.CoreWebView2.Source);
+                    string currentSource = _webView.CoreWebView2.Source ?? "";
+                    CheckRedirectUrl(currentSource);
+                    if (_mode == "vk" && !_finished && !_capturingVk &&
+                        currentSource.Contains("/blank.html", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            string hrefJson = await _webView.CoreWebView2.ExecuteScriptAsync("window.location.href");
+                            string? href = JsonSerializer.Deserialize<string>(hrefJson);
+                            CheckRedirectUrl(href);
+                        }
+                        catch { }
+                    }
                     if (_mode == "youtube" && !_finished)
                     {
                         await CheckIfYouTubeSignedInHintAsync();
@@ -187,19 +199,25 @@ static class Program
         private void CheckRedirectUrl(string? url)
         {
             if (_finished || _capturingVk || string.IsNullOrEmpty(url) || _mode == "youtube") return;
-            if (url.Contains("#access_token=", StringComparison.OrdinalIgnoreCase) ||
-                url.Contains("&access_token=", StringComparison.OrdinalIgnoreCase) ||
-                url.Contains("?access_token=", StringComparison.OrdinalIgnoreCase))
+            if (_mode == "vk")
             {
-                if (_mode == "vk")
+                // Строго ждём финальный OAuth-редирект на blank.html#access_token=...,
+                // игнорируя промежуточные query-параметры ?/&access_token= на id.vk.com и login.vk.com!
+                int hashIdx = url.IndexOf('#');
+                if (url.Contains("/blank.html", StringComparison.OrdinalIgnoreCase) &&
+                    hashIdx >= 0 &&
+                    url.AsSpan(hashIdx).Contains("access_token=", StringComparison.OrdinalIgnoreCase))
                 {
                     _capturingVk = true;
                     _ = CaptureVkTokenAndCookiesAsync(url);
                 }
-                else
-                {
-                    CompleteWithResult(url);
-                }
+                return;
+            }
+
+            int yaHash = url.IndexOf('#');
+            if (yaHash >= 0 && url.AsSpan(yaHash).Contains("access_token=", StringComparison.OrdinalIgnoreCase))
+            {
+                CompleteWithResult(url);
             }
         }
 

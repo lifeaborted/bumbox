@@ -118,6 +118,15 @@ public final class VkAuthClient {
         return login;
     }
 
+    /** Проверяет, что URL является финальным OAuth-редиректом blank.html#access_token=... (а не промежуточным шагом id.vk). */
+    public static boolean isFinalVkOAuthRedirect(String url) {
+        if (url == null) return false;
+        int hashIdx = url.indexOf('#');
+        if (hashIdx < 0) return false;
+        String beforeHash = url.substring(0, hashIdx).toLowerCase(Locale.ROOT);
+        String fragment = url.substring(hashIdx).toLowerCase(Locale.ROOT);
+        return beforeHash.contains("/blank.html") && fragment.contains("access_token=");
+    }
     /** Разбирает JSON-ответ AuthHelper.exe ({redirect_url, cookies}) либо обычную redirect-ссылку / токен. */
     public static WebViewVkOutput parseWebViewVkOutput(String rawInput) {
         if (rawInput == null) return null;
@@ -219,33 +228,12 @@ public final class VkAuthClient {
         }
     }
 
-    /** Отправляет Push-код в мобильное приложение VK для беспарольного входа (2274003 + secret). */
+    /**
+     * Запрашивает беспарольный одноразовый код (Push -> Email -> SMS -> CallReset)
+     * ВСЕГДА на чистом свежем sid из auth.validateAccount (не переиспользуя уже погашенный sid).
+     */
     public static LoginResult requestPushCode(LoginSession s, String rawLogin, String password) {
-        String norm = normalizeLogin(rawLogin);
-        if (s.sid.isEmpty() || (!norm.isEmpty() && !norm.equals(s.login))) {
-            return startLogin(s, rawLogin, password, "", true);
-        }
-        try {
-            ensureAnonymToken(s);
-            String targetSid = !s.validationSid.isEmpty() ? s.validationSid : s.sid;
-            boolean sent = sendEcosystemOtp(s, "push", targetSid);
-            if (!sent) {
-                // Попробуем SMS, если push для аккаунта недоступен
-                if (s.availableMethods.contains("sms") && sendEcosystemOtp(s, "sms", targetSid)) {
-                    s.verificationMethod = "sms";
-                    s.otpVerified = false;
-                    s.savedCode = "";
-                    return new LoginResult.CodeRequired("SMS", s.sid, "");
-                }
-                return new LoginResult.Error("VK не смог отправить Push-код (проверьте вход в приложение VK на телефоне)");
-            }
-            s.verificationMethod = "push";
-            s.otpVerified = false;
-            s.savedCode = "";
-            return new LoginResult.CodeRequired("Push в приложении VK", s.sid, "");
-        } catch (Exception e) {
-            return new LoginResult.Error("Ошибка отправки Push-кода: " + safeMsg(e));
-        }
+        return startLogin(s, rawLogin, password, "", true);
     }
 
     public static LoginResult submitPassword(LoginSession s, String password) {
@@ -380,13 +368,17 @@ public final class VkAuthClient {
         LOGGER.info("VkAuth: validateAccount ok flow={}, method={}, need_password={}, available={}",
             s.flowName, s.verificationMethod, s.needPassword, s.availableMethods);
 
-        // Если пользователь нажал «Push» (или пароль не введён, а TOTP codegen без пароля не пустит и доступен push):
+        // Если пользователь нажал «Код» (альтернативный OTP: Push -> Email -> SMS -> CallReset на свежем sid):
         if (s.preferPush && !s.sid.isEmpty()) {
-            if (sendEcosystemOtp(s, "push", s.sid)) {
-                s.verificationMethod = "push";
-                s.savedCode = "";
-                return new LoginResult.CodeRequired("Push в приложении VK", s.sid, phoneMask);
+            for (String candidate : new String[]{"push", "email", "sms", "callreset"}) {
+                if (!s.availableMethods.isEmpty() && !s.availableMethods.contains(candidate)) continue;
+                if (sendEcosystemOtp(s, candidate, s.sid)) {
+                    s.verificationMethod = candidate;
+                    s.savedCode = "";
+                    return new LoginResult.CodeRequired(describeMethod(candidate), s.sid, phoneMask);
+                }
             }
+            return new LoginResult.Error("VK не смог отправить одноразовый код (доступно: " + s.availableMethods + ") — войдите через кнопку «QR»");
         }
 
         // Если следующий шаг — OTP/2FA (codegen, push, sms, email, callreset, reserve_code)
@@ -649,17 +641,13 @@ public final class VkAuthClient {
                 if (desc.isEmpty()) desc = extractError(root);
                 String lowerDesc = desc.toLowerCase(Locale.ROOT);
 
-                // Если пароль временно заблокирован антибрут-лимитом VK — автоматически переключаем на Push без пароля!
+                // Если пароль временно заблокирован антибрут-лимитом VK — подсказываем вход через QR (он не использует пароль)
                 if ("password".equals(grantType)
                     && (lowerDesc.contains("слишком много попыток") || lowerDesc.contains("too many"))) {
-                    if (sendEcosystemOtp(s, "push", s.sid)) {
-                        s.verificationMethod = "push";
-                        s.otpVerified = false;
-                        s.canSkipPassword = false;
-                        s.savedCode = "";
-                        LOGGER.info("VkAuth: password rate-limited, switched automatically to Push OTP");
-                        return new LoginResult.CodeRequired("Push в VK (лимит пароля — введите код из пуша)", s.sid, "");
-                    }
+                    s.savedCode = "";
+                    s.savedPassword = "";
+                    LOGGER.warn("VkAuth: password grant rate-limited on VK side: {}", desc);
+                    return new LoginResult.Error("Пароль временно заблокирован VK на несколько часов — нажмите кнопку «QR» для входа без пароля!");
                 }
 
                 // Если without_password запросил пароль — запрашиваем или пробуем сохранённый
@@ -753,11 +741,13 @@ public final class VkAuthClient {
                 HttpResponse<String> resp = webClient.send(req, HttpResponse.BodyHandlers.ofString());
                 String loc = resp.headers().firstValue("Location").orElse("");
                 if (!loc.isEmpty()) {
-                    ParsedVkHost fromLoc = parseVkHostInput(loc);
-                    if (fromLoc != null && !fromLoc.accessToken().isEmpty()) {
-                        LOGGER.info("VkAuth: WebView session token silently renewed via OAuth redirect");
-                        return new WebRefreshResult(true, fromLoc.accessToken(), fromLoc.expiresAt(),
-                            serializeCookieManager(cm, cookiesJson), "");
+                    if (isFinalVkOAuthRedirect(loc)) {
+                        ParsedVkHost fromLoc = parseVkHostInput(loc);
+                        if (fromLoc != null && !fromLoc.accessToken().isEmpty()) {
+                            LOGGER.info("VkAuth: WebView session token silently renewed via OAuth redirect");
+                            return new WebRefreshResult(true, fromLoc.accessToken(), fromLoc.expiresAt(),
+                                serializeCookieManager(cm, cookiesJson), "");
+                        }
                     }
                     curUrl = URI.create(curUrl).resolve(loc).toString();
                     continue;

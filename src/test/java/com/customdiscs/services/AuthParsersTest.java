@@ -146,6 +146,14 @@ class AuthParsersTest {
         assertTrue(out.parsed().expiresAt() > 0L);
         assertTrue(out.webCookiesJson().contains("remixsid"));
         assertTrue(out.webCookiesJson().contains("p_xyz"));
+
+        // Промежуточный редирект id.vk / login.vk с query ?/&access_token= НЕ должен перехватываться раньше blank.html#access_token=
+        assertFalse(VkAuthClient.isFinalVkOAuthRedirect(
+            "https://login.vk.com/?act=connect_authorize&access_token=anon_temp_token&uuid=123"
+        ));
+        assertTrue(VkAuthClient.isFinalVkOAuthRedirect(
+            "https://oauth.vk.com/blank.html#access_token=vk1.a.real_user_token&expires_in=86400&user_id=12345"
+        ));
     }
 
     @Test

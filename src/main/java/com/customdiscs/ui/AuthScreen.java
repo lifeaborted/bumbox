@@ -64,7 +64,7 @@ public class AuthScreen extends Screen {
     private ResourceLocation previewTextureId;
     private String previewCaption = "";
     private String previewLabel = "Капча VK";
-    private String statusText = "VK: «Push» (код в VK без пароля, 2274003) или «QR» (WebView2 с автопродл.)";
+    private String statusText = "VK: нажмите «QR» (вход по QR + 6 цифр с автопродл.) или телефон + «Войти»";
 
     public AuthScreen(Screen parent) {
         super(Component.literal("Аккаунты музыкальных сервисов"));
@@ -98,7 +98,7 @@ public class AuthScreen extends Screen {
         vkLoginBtn = addRenderableWidget(Button.builder(Component.literal("Войти"), btn -> submitVkLogin())
             .bounds(left + 85, vkY + 30, 42, 18).build());
 
-        vkPushBtn = addRenderableWidget(Button.builder(Component.literal("Push"), btn -> submitVkPush())
+        vkPushBtn = addRenderableWidget(Button.builder(Component.literal("Код"), btn -> submitVkPush())
             .bounds(left + 129, vkY + 30, 36, 18).build());
 
         vkQrBtn = addRenderableWidget(Button.builder(Component.literal("QR"), btn -> startVkQrWebView())
@@ -233,11 +233,11 @@ public class AuthScreen extends Screen {
         releasePreviewTexture();
     }
 
-    /** Отправляет Push-уведомление с 6-значным кодом в приложение VK (вход в VK Android 2274003 БЕЗ пароля!). */
+    /** Отправляет одноразовый код (Push / Email / SMS) на чистом sid для входа в VK Android 2274003. */
     private void submitVkPush() {
         String login = vkLoginBox.getValue().trim();
         if (login.isEmpty()) {
-            statusText = "Сначала введите номер телефона или email VK, затем нажмите «Push»";
+            statusText = "Сначала введите номер телефона или email VK, затем нажмите «Код»";
             setFocused(vkLoginBox);
             return;
         }
@@ -246,15 +246,13 @@ public class AuthScreen extends Screen {
             saveTokens(tokens.withVkDeviceId(deviceId));
         }
 
-        String norm = VkAuthClient.normalizeLogin(login);
-        if (loginSession == null || (!norm.isEmpty() && !norm.equals(loginSession.login))) {
-            loginSession = new VkAuthClient.LoginSession(deviceId, tokens.vkTrustedHash());
-        }
+        // Всегда создаём новую сессию, чтобы не слать код на уже использованный sid!
+        loginSession = new VkAuthClient.LoginSession(deviceId, tokens.vkTrustedHash());
         final VkAuthClient.LoginSession sess = loginSession;
         String pass = vkPassBox.getValue();
         vkLoginBtn.active = false;
         vkPushBtn.active = false;
-        statusText = "Отправка Push-кода в приложение VK на телефоне...";
+        statusText = "Запрос одноразового кода VK (Push / Email / SMS)...";
         Thread.ofVirtual().start(() -> handleVkLoginResult(sess, VkAuthClient.requestPushCode(sess, login, pass)));
     }
 
