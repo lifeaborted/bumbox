@@ -5,8 +5,10 @@ import com.customdiscs.audio.ClientBoomboxController;
 import com.customdiscs.audio.LiveAudioClientManager;
 import com.customdiscs.audio.LiveAudioTransmitter;
 import com.customdiscs.audio.OnlineStreamEngine;
+import com.customdiscs.block.RecordPlayerBlock;
 import com.customdiscs.block.RecordPlayerBlockEntity;
 import com.customdiscs.block.RecordPlayerMenu;
+import net.minecraft.world.phys.Vec3;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.data.TokenStore;
 import com.customdiscs.network.DiscNetworking;
@@ -181,8 +183,9 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             }
             streamSound.setPaused(streamPaused);
             BlockPos pos = activeStationPos != null ? activeStationPos : menu.blockPos();
+            Vec3 center = RecordPlayerBlock.stationCenter(minecraft != null ? minecraft.level : null, pos);
             LiveAudioClientManager.updateActiveTransmit(
-                true, pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5,
+                true, center.x, center.y, center.z,
                 ClientBoomboxController.volume(), streamPaused
             );
             return;
@@ -330,9 +333,10 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         }
         sound.setBoomboxVolume(ClientBoomboxController.volume());
         if (activeStationPos != null && !activeStationPos.equals(BlockPos.ZERO)) {
-            sound.setWorldPosition(activeStationPos.getX() + 0.5, activeStationPos.getY() + 1.0, activeStationPos.getZ() + 0.5);
+            Vec3 center = RecordPlayerBlock.stationCenter(mc.level, activeStationPos);
+            sound.setWorldPosition(center.x, center.y, center.z);
             LiveAudioClientManager.updateActiveTransmit(
-                true, activeStationPos.getX() + 0.5, activeStationPos.getY() + 1.0, activeStationPos.getZ() + 0.5,
+                true, center.x, center.y, center.z,
                 ClientBoomboxController.volume(), streamPaused
             );
         }
@@ -378,14 +382,15 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         OnlineStreamEngine.playAsync(track, nextTrack, ready -> {
             stopStationStream();
             ClientBoomboxController.stopActive();
+            Vec3 center = RecordPlayerBlock.stationCenter(Minecraft.getInstance().level, stationPos);
             LiveAudioTransmitter tx = LiveAudioClientManager.beginStationTransmit(
-                stationPos, ready.data(), ClientBoomboxController.volume()
+                stationPos, center, ready.data(), ClientBoomboxController.volume()
             );
             BoomboxSoundInstance nextSound = new BoomboxSoundInstance(
                 () -> ready.stream(), ClientBoomboxController::equalizer, tx
             );
             if (stationPos != null && !stationPos.equals(BlockPos.ZERO)) {
-                nextSound.setWorldPosition(stationPos.getX() + 0.5, stationPos.getY() + 1.0, stationPos.getZ() + 0.5);
+                nextSound.setWorldPosition(center.x, center.y, center.z);
             } else {
                 nextSound.setPersonal();
             }

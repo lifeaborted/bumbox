@@ -187,6 +187,6 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
             } catch (Exception ex) {
                 throw new RuntimeException(ex);
             }
-        }, Util.backgroundExecutor());
+        }, AudioExecutors.DECODE_EXECUTOR);
     }
 }

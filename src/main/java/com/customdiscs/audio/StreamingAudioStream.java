@@ -39,7 +39,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class StreamingAudioStream implements PcmAudioSource {
     private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     private static final short[] EOF_SENTINEL = new short[0];
-    private static final int QUEUE_CAPACITY = 220; // ~5.5 сек декодированного PCM вперёд
+    private static final int QUEUE_CAPACITY = 120; // ~3 сек декодированного PCM вперёд
+    private static final int PACING_THRESHOLD = 30;
+    private static final int MAX_CORRUPT_MP3_FRAMES = 16;
+    private static final int SILENCE_SAMPLES = 1024;
     private static final int SPECTRUM_RING = 4096;
     private static final int MAX_MP4_BYTES = 25 * 1024 * 1024;
 
@@ -67,7 +70,7 @@ public final class StreamingAudioStream implements PcmAudioSource {
 
     public StreamingAudioStream(InputStream rawInput) throws IOException {
         this.rawInput = rawInput;
-        this.decoderThread = Thread.ofVirtual().name("customdiscs-stream-decode").start(this::decodeLoop);
+        this.decoderThread = AudioExecutors.startDecodeThread("customdiscs-stream-decode", this::decodeLoop);
 
         // Ждём только пока декодируются первые кадры и станет известна частота дискретизации
         try {
@@ -125,7 +128,7 @@ public final class StreamingAudioStream implements PcmAudioSource {
             if (currentChunk == null || currentOffset >= currentChunk.length) {
                 short[] next;
                 try {
-                    next = pcmQueue.poll(500, TimeUnit.MILLISECONDS);
+                    next = pcmQueue.poll(80, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
@@ -135,9 +138,15 @@ public final class StreamingAudioStream implements PcmAudioSource {
                         reachedEof = true;
                         break;
                     }
-                    // Если часть данных уже собрана, отдаём OpenAL без лишнего ожидания
-                    if (written > 0) break;
-                    continue;
+                    // Если часть данных уже собрана, отдаём OpenAL без лишнего ожидания;
+                    // иначе отдаём короткую тишину, чтобы OpenAL не оборвал поток раньше времени.
+                    if (written == 0) {
+                        for (int i = 0; i < SILENCE_SAMPLES; i++) {
+                            out.putShort((short) 0);
+                        }
+                        written = SILENCE_SAMPLES;
+                    }
+                    break;
                 }
                 if (next == EOF_SENTINEL) {
                     reachedEof = true;
@@ -212,7 +221,7 @@ public final class StreamingAudioStream implements PcmAudioSource {
                 if (formatReady.getCount() > 0) {
                     initError = ex instanceof IOException io ? io : new IOException("Ошибка потокового декодера: " + ex.getMessage(), ex);
                 } else {
-                    LOGGER.debug("Streaming decode ended: {}", ex.getMessage());
+                    LOGGER.warn("Streaming decode ended unexpectedly: {}", ex.getMessage());
                 }
             }
         } finally {
@@ -275,11 +284,13 @@ public final class StreamingAudioStream implements PcmAudioSource {
         Bitstream stream = new Bitstream(in);
         var decoder = new javazoom.jl.decoder.Decoder();
         int prebufferFrames = 0;
+        int corruptFrames = 0;
         try {
             javazoom.jl.decoder.Header frame;
             while (!closed.get() && (frame = stream.readFrame()) != null) {
                 try {
                     var samples = (javazoom.jl.decoder.SampleBuffer) decoder.decodeFrame(frame, stream);
+                    corruptFrames = 0;
                     int sr = samples.getSampleFrequency();
                     int ch = samples.getChannelCount();
                     int len = samples.getBufferLength();
@@ -293,6 +304,13 @@ public final class StreamingAudioStream implements PcmAudioSource {
                         if (prebufferFrames == 10) {
                             formatReady.countDown();
                         }
+                        paceIfBuffered();
+                    }
+                } catch (JavaLayerException | RuntimeException frameErr) {
+                    corruptFrames++;
+                    LOGGER.debug("StreamingAudioStream: skipped corrupt MP3 frame ({}/{})", corruptFrames, MAX_CORRUPT_MP3_FRAMES);
+                    if (corruptFrames >= MAX_CORRUPT_MP3_FRAMES) {
+                        throw frameErr;
                     }
                 } finally {
                     stream.closeFrame();
@@ -335,6 +353,7 @@ public final class StreamingAudioStream implements PcmAudioSource {
             if (prebufferFrames == 10) {
                 formatReady.countDown();
             }
+            paceIfBuffered();
         }
         if (prebufferFrames > 0) formatReady.countDown();
     }
@@ -370,8 +389,15 @@ public final class StreamingAudioStream implements PcmAudioSource {
             if (prebufferFrames == 10) {
                 formatReady.countDown();
             }
+            paceIfBuffered();
         }
         if (prebufferFrames > 0) formatReady.countDown();
+    }
+
+    private void paceIfBuffered() throws InterruptedException {
+        if (formatReady.getCount() == 0 && pcmQueue.size() >= PACING_THRESHOLD) {
+            Thread.sleep(6L);
+        }
     }
 
     private short[] downmixAndLimit(short[] src, int len, int channels) {

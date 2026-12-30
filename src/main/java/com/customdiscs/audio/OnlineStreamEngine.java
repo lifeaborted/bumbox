@@ -126,8 +126,8 @@ public final class OnlineStreamEngine {
             return;
         }
 
-        // 2. Иначе открываем прогрессивный поток на виртуальном потоке
-        Thread.ofVirtual().name("customdiscs-stream-open").start(() -> {
+        // 2. Иначе открываем прогрессивный поток на выделенном низкоприоритетном пуле (не мешая Render/chunk-потокам)
+        AudioExecutors.IO_EXECUTOR.submit(() -> {
             StreamingAudioStream opened = null;
             try {
                 if (PLAYBACK_GEN.get() != gen) return;
@@ -175,10 +175,10 @@ public final class OnlineStreamEngine {
         long pGen = PREFETCH_GEN.incrementAndGet();
         clearPrefetch();
 
-        Thread.ofVirtual().name("customdiscs-prefetch").start(() -> {
+        AudioExecutors.IO_EXECUTOR.submit(() -> {
             try {
-                // Небольшая пауза, чтобы не конкурировать с первыми сегментами текущего трека
-                Thread.sleep(900L);
+                // Пауза, чтобы префетч не конкурировал со стартом текущего трека и рендером
+                Thread.sleep(2500L);
                 if (PREFETCH_GEN.get() != pGen) return;
 
                 TrackProviders.StreamDescriptor desc = resolveCachedDescriptor(nextTrack.url());
@@ -274,7 +274,7 @@ public final class OnlineStreamEngine {
             return;
         }
         if (artworkUrl == null || artworkUrl.isBlank()) return;
-        Thread.ofVirtual().name("customdiscs-cover").start(() -> {
+        AudioExecutors.IO_EXECUTOR.submit(() -> {
             BufferedImage sq = CoverArt.fetchSquareImage(artworkUrl);
             if (sq == null) return;
             byte[] rgb64 = CoverArt.toHudRgb64(sq);

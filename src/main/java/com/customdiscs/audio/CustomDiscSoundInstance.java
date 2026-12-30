@@ -14,6 +14,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.valueproviders.ConstantFloat;
+import net.minecraft.world.phys.Vec3;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -30,12 +31,16 @@ public class CustomDiscSoundInstance extends AbstractSoundInstance {
     private final long startTicksOffset;
 
     public CustomDiscSoundInstance(BlockPos pos, Path adpcmFile, long startTicksOffset) {
+        this(new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5), adpcmFile, startTicksOffset);
+    }
+
+    public CustomDiscSoundInstance(Vec3 soundPos, Path adpcmFile, long startTicksOffset) {
         super(STREAM_ID, SoundSource.RECORDS, SoundInstance.createUnseededRandom());
         this.adpcmFile = adpcmFile;
         this.startTicksOffset = Math.max(0, startTicksOffset);
-        this.x = pos.getX() + 0.5;
-        this.y = pos.getY() + 0.5;
-        this.z = pos.getZ() + 0.5;
+        this.x = soundPos.x;
+        this.y = soundPos.y;
+        this.z = soundPos.z;
         this.looping = false;
         this.delay = 0;
         this.volume = 1.0F;
@@ -71,6 +76,6 @@ public class CustomDiscSoundInstance extends AbstractSoundInstance {
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
-        }, Util.backgroundExecutor());
+        }, AudioExecutors.DECODE_EXECUTOR);
     }
 }

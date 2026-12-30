@@ -5,6 +5,7 @@ import com.customdiscs.network.DiscNetworking;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.Iterator;
 import java.util.Map;
@@ -42,15 +43,22 @@ public final class LiveAudioClientManager {
     }
 
     public static LiveAudioTransmitter beginStationTransmit(BlockPos stationPos, DiscTrackData data, float volume) {
+        BlockPos pos = stationPos == null ? BlockPos.ZERO : stationPos;
+        return beginStationTransmit(pos, new Vec3(pos.getX() + 0.5, pos.getY() + 0.75, pos.getZ() + 0.5), data, volume);
+    }
+
+    public static LiveAudioTransmitter beginStationTransmit(BlockPos stationPos, Vec3 center,
+                                                            DiscTrackData data, float volume) {
         stopTransmit();
         BlockPos pos = stationPos == null ? BlockPos.ZERO : stationPos;
+        Vec3 c = center == null ? new Vec3(pos.getX() + 0.5, pos.getY() + 0.75, pos.getZ() + 0.5) : center;
         LiveAudioTransmitter tx = new LiveAudioTransmitter(
             NEXT_STREAM_ID.getAndIncrement(),
             DiscNetworking.LIVE_SOURCE_STATION,
             pos,
             data,
             true,
-            pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5,
+            c.x, c.y, c.z,
             volume
         );
         activeTx = tx;

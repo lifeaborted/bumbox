@@ -18,7 +18,7 @@ public final class AudioNormalizer {
     public static void normalizeAndLimit(short[] monoPcm, int sampleRate) {
         if (monoPcm.length == 0) return;
 
-        // 1. Low-shelf biquad фильтр (Audio EQ Cookbook)
+        // 1. Low-shelf biquad фильтр (Audio EQ Cookbook) — 0 аллокаций в куче (два прохода in-place)
         double a = Math.pow(10.0, BASS_GAIN_DB / 40.0);
         double w0 = 2.0 * Math.PI * BASS_FREQ_HZ / Math.max(8000, sampleRate);
         double cosW = Math.cos(w0);
@@ -34,7 +34,7 @@ public final class AudioNormalizer {
         double a2 = (a + 1.0) + (a - 1.0) * cosW - twoSqrtAAlpha;
         b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0;
 
-        double[] buf = new double[monoPcm.length];
+        // Проход 1: расчёт RMS после фильтра без выделения double[] (~85 МБ экономии на 4-минутный трек!)
         double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
         double sumSq = 0.0;
         for (int i = 0; i < monoPcm.length; i++) {
@@ -42,16 +42,21 @@ public final class AudioNormalizer {
             double y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
             x2 = x1; x1 = x0;
             y2 = y1; y1 = y0;
-            buf[i] = y0;
             sumSq += y0 * y0;
         }
 
-        // 2. Нормализация громкости + мягкий лимитер только выше 0.85
-        double rms = Math.sqrt(sumSq / buf.length);
+        // 2. Проход 2: повтор фильтрации + нормализация + мягкий лимитер прямо в monoPcm
+        double rms = Math.sqrt(sumSq / monoPcm.length);
         double gain = (rms > 1e-5) ? Math.clamp(TARGET_RMS / rms, MIN_GAIN, MAX_GAIN) : 1.0;
 
-        for (int i = 0; i < buf.length; i++) {
-            double sample = buf[i] * gain;
+        x1 = 0.0; x2 = 0.0; y1 = 0.0; y2 = 0.0;
+        for (int i = 0; i < monoPcm.length; i++) {
+            double x0 = monoPcm[i] / 32768.0;
+            double y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = x0;
+            y2 = y1; y1 = y0;
+
+            double sample = y0 * gain;
             double abs = Math.abs(sample);
             double limited;
             if (abs <= KNEE) {

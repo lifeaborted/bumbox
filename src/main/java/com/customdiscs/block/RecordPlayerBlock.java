@@ -36,6 +36,7 @@ import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.level.block.state.properties.EnumProperty;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -220,6 +221,23 @@ public final class RecordPlayerBlock extends BaseEntityBlock {
         if (part.upper) p = p.below();
         if (part.right) p = p.relative(leftDir(facing));
         return p;
+    }
+
+    /** Точный геометрический центр 2×2 станции (ровно посередине между левым и правым динамиками). */
+    public static Vec3 stationCenter(Level level, BlockPos pos) {
+        if (level != null && pos != null) {
+            BlockState state = level.getBlockState(pos);
+            if (state.is(CustomDiscsMod.RECORD_PLAYER_BLOCK) && state.hasProperty(FACING)) {
+                BlockPos origin = originPos(pos, state);
+                BlockPos right = partPos(origin, state.getValue(FACING), StationPart.LOWER_RIGHT);
+                return new Vec3(
+                    (origin.getX() + right.getX()) * 0.5 + 0.5,
+                    origin.getY() + 0.75,
+                    (origin.getZ() + right.getZ()) * 0.5 + 0.5
+                );
+            }
+        }
+        return pos == null ? Vec3.ZERO : new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
     }
 
     /** Проверяет, что все 4 блока 2×2 станции реально присутствуют в мире. */

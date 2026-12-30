@@ -121,6 +121,6 @@ public final class RemoteLiveSoundInstance extends AbstractSoundInstance impleme
             stream.setPaused(paused);
             this.decoded = stream;
             return stream;
-        }, Util.backgroundExecutor());
+        }, AudioExecutors.DECODE_EXECUTOR);
     }
 }

@@ -59,14 +59,14 @@ public final class TrackProviders {
         throw new IllegalArgumentException("Неподдерживаемый сервис: " + url);
     }
 
-    /** Открывает живой прогрессивный InputStream (с перебором резервных кандидатов при HTTP 403). */
+    /** Открывает живой прогрессивный InputStream (с перебором резервных кандидатов и докачкой по Range). */
     public static InputStream openStreamingAudio(StreamDescriptor desc) throws Exception {
         List<YouTubeExtractor.StreamCandidate> cands = desc.candidates();
         if (cands != null && !cands.isEmpty()) {
             Exception lastErr = null;
             for (YouTubeExtractor.StreamCandidate c : cands) {
                 try {
-                    return c.hls() ? openHlsStreaming(c.url(), c.headers()) : openStream(c.url(), c.headers());
+                    return c.hls() ? openHlsStreaming(c.url(), c.headers()) : openSpoolingStream(c.url(), c.headers());
                 } catch (Exception e) {
                     LOGGER.warn("Streaming candidate failed ({}): {}", desc.source(), e.getMessage());
                     lastErr = e;
@@ -77,7 +77,7 @@ public final class TrackProviders {
         if (desc.hls()) {
             return openHlsStreaming(desc.streamUrl(), desc.headers());
         }
-        return openStream(desc.streamUrl(), desc.headers());
+        return openSpoolingStream(desc.streamUrl(), desc.headers());
     }
 
     /** Выгружает список избранных треков пользователя из VK, Яндекс Музыки, YouTube или SoundCloud. */
@@ -1384,6 +1384,43 @@ public final class TrackProviders {
             throw new IOException("HTTP " + resp.statusCode() + " при запросе " + URI.create(url).getHost());
         }
         return resp.body();
+    }
+
+    private static InputStream openSpoolingStream(String url, Map<String, String> headers) throws IOException {
+        return new ResumableSpoolInputStream(rangeStart -> {
+            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30));
+            headers.forEach(b::header);
+            if (rangeStart > 0L) {
+                b.header("Range", "bytes=" + rangeStart + "-");
+            }
+            HttpResponse<InputStream> resp;
+            try {
+                resp = HTTP.send(b.GET().build(), HttpResponse.BodyHandlers.ofInputStream());
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Загрузка аудио прервана", ie);
+            }
+            int code = resp.statusCode();
+            if (code < 200 || code >= 300) {
+                try { resp.body().close(); } catch (IOException ignored) {}
+                throw new IOException("HTTP " + code + " при загрузке аудио");
+            }
+            long contentLen = resp.headers().firstValueAsLong("Content-Length").orElse(-1L);
+            boolean partial = (code == 206);
+            long totalLen = -1L;
+            if (partial) {
+                String cr = resp.headers().firstValue("Content-Range").orElse("");
+                int slash = cr.lastIndexOf('/');
+                if (slash >= 0 && slash + 1 < cr.length()) {
+                    try {
+                        totalLen = Long.parseLong(cr.substring(slash + 1).trim());
+                    } catch (NumberFormatException ignored) {}
+                }
+            } else if (contentLen > 0L) {
+                totalLen = contentLen;
+            }
+            return new ResumableSpoolInputStream.Response(resp.body(), contentLen, partial, totalLen);
+        }, MAX_HLS_BYTES);
     }
 
     private static InputStream openStream(String url, Map<String, String> headers) throws Exception {

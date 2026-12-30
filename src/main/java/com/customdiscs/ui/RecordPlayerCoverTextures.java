@@ -1,5 +1,6 @@
 package com.customdiscs.ui;
 
+import com.customdiscs.audio.AudioExecutors;
 import com.customdiscs.audio.CoverArt;
 import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
@@ -30,6 +31,7 @@ import java.util.Set;
 public final class RecordPlayerCoverTextures {
     private static final Map<String, ResourceLocation> COVERS = new HashMap<>();
     private static final Set<String> REQUESTED = new HashSet<>();
+    private static final Set<String> LOADING = new HashSet<>();
     private static final Set<String> NO_COVER = new HashSet<>();
 
     private RecordPlayerCoverTextures() {}
@@ -39,12 +41,14 @@ public final class RecordPlayerCoverTextures {
         for (ResourceLocation id : COVERS.values()) manager.release(id);
         COVERS.clear();
         REQUESTED.clear();
+        LOADING.clear();
         NO_COVER.clear();
     }
 
     public static void onCacheUpdated(String sha256) {
         if (sha256 == null || sha256.isEmpty()) return;
         REQUESTED.remove(sha256);
+        LOADING.remove(sha256);
         NO_COVER.remove(sha256);
         ResourceLocation old = COVERS.remove(sha256);
         if (old != null) Minecraft.getInstance().getTextureManager().release(old);
@@ -57,6 +61,7 @@ public final class RecordPlayerCoverTextures {
         Minecraft.getInstance().execute(() -> {
             NO_COVER.remove(key);
             REQUESTED.remove(key);
+            LOADING.remove(key);
             ResourceLocation old = COVERS.remove(key);
             if (old != null) Minecraft.getInstance().getTextureManager().release(old);
             ResourceLocation id = Minecraft.getInstance().getTextureManager()
@@ -70,17 +75,30 @@ public final class RecordPlayerCoverTextures {
         String hash = data.sha256();
         ResourceLocation hit = COVERS.get(hash);
         if (hit != null) return hit;
-        if (NO_COVER.contains(hash) || REQUESTED.contains(hash)) return null;
+        if (NO_COVER.contains(hash) || REQUESTED.contains(hash) || LOADING.contains(hash)) return null;
 
         var cached = DiscCacheManager.clientCache().touchAndGet(hash);
         if (cached.isPresent()) {
-            ResourceLocation loaded = readCover(cached.get());
-            if (loaded == null) {
-                NO_COVER.add(hash);
-                return null;
+            // Декодируем обложку вне Render thread, чтобы не было микрофризов при открытии трека
+            if (LOADING.add(hash)) {
+                Path path = cached.get();
+                AudioExecutors.IO_EXECUTOR.submit(() -> {
+                    NativeImage image = decodeCoverImage(path);
+                    Minecraft.getInstance().execute(() -> {
+                        LOADING.remove(hash);
+                        if (image == null) {
+                            NO_COVER.add(hash);
+                            return;
+                        }
+                        ResourceLocation old = COVERS.remove(hash);
+                        if (old != null) Minecraft.getInstance().getTextureManager().release(old);
+                        ResourceLocation id = Minecraft.getInstance().getTextureManager()
+                            .register("customdiscs_record_player_cover", new DynamicTexture(image));
+                        COVERS.put(hash, id);
+                    });
+                });
             }
-            COVERS.put(hash, loaded);
-            return loaded;
+            return null;
         }
 
         if (hash.length() == 64 && !hash.startsWith("stream:")) {
@@ -122,15 +140,13 @@ public final class RecordPlayerCoverTextures {
         return image;
     }
 
-    private static ResourceLocation readCover(Path path) {
+    private static NativeImage decodeCoverImage(Path path) {
         try (var raf = new RandomAccessFile(path.toFile(), "r")) {
             CoverArt.HiResImage hiRes = CoverArt.readHiRes(raf);
             if (hiRes != null) {
                 BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(hiRes.jpegBytes()));
                 if (decoded != null) {
-                    NativeImage image = toNativeImage(decoded, Math.min(hiRes.srcSide(), 256));
-                    return Minecraft.getInstance().getTextureManager()
-                        .register("customdiscs_record_player_cover", new DynamicTexture(image));
+                    return toNativeImage(decoded, Math.min(hiRes.srcSide(), 256));
                 }
             }
 
@@ -147,8 +163,7 @@ public final class RecordPlayerCoverTextures {
                     image.setPixelRGBA(x, y, 0xFF000000 | (b << 16) | (g << 8) | r);
                 }
             }
-            return Minecraft.getInstance().getTextureManager()
-                .register("customdiscs_record_player_cover", new DynamicTexture(image));
+            return image;
         } catch (IOException | RuntimeException ignored) {
             return null;
         }

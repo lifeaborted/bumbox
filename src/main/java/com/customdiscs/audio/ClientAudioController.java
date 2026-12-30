@@ -1,12 +1,14 @@
 // src/main/java/com/customdiscs/audio/ClientAudioController.java
 package com.customdiscs.audio;
 
+import com.customdiscs.block.RecordPlayerBlock;
 import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.network.DiscNetworking;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 import com.customdiscs.ui.RadioHud;
 
 import java.nio.file.Path;
@@ -42,7 +44,8 @@ public final class ClientAudioController {
 
     private static void startNow(BlockPos pos, DiscTrackData data, Path path, long tickOffset) {
         Minecraft mc = Minecraft.getInstance();
-        CustomDiscSoundInstance instance = new CustomDiscSoundInstance(pos, path, tickOffset);
+        Vec3 center = RecordPlayerBlock.stationCenter(mc.level, pos);
+        CustomDiscSoundInstance instance = new CustomDiscSoundInstance(center, path, tickOffset);
         ACTIVE.put(pos, instance);
         mc.getSoundManager().play(instance);
         RadioHud.start(pos, data, instance, tickOffset);

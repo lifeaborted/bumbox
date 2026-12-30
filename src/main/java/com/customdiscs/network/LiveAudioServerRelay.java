@@ -1,6 +1,7 @@
 package com.customdiscs.network;
 
 import com.customdiscs.audio.ImaAdpcmCodec;
+import com.customdiscs.block.RecordPlayerBlock;
 import com.customdiscs.block.RecordPlayerBlockEntity;
 import com.customdiscs.data.DiscTrackData;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -10,6 +11,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -134,9 +136,10 @@ public final class LiveAudioServerRelay {
                 return;
             }
             stopStationAt(level, stationPos);
-            sx = stationPos.getX() + 0.5;
-            sy = stationPos.getY() + 1.0;
-            sz = stationPos.getZ() + 0.5;
+            Vec3 center = RecordPlayerBlock.stationCenter(level, stationPos);
+            sx = center.x;
+            sy = center.y;
+            sz = center.z;
         } else {
             if (payload.worldDropped() && isFinite(payload.x(), payload.y(), payload.z())
                 && distSq(owner.getX(), owner.getY() + 1.0, owner.getZ(), payload.x(), payload.y(), payload.z()) <= MAX_DROP_DIST_SQ) {
