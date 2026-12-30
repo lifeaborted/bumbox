@@ -35,6 +35,10 @@ import java.util.regex.Pattern;
 public final class YouTubeExtractor {
     private static final String UA_CHROME =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
+    private static final String UA_IOS =
+        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+    private static final String UA_ANDROID =
+        "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
     private static final String UA_VISIONOS =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
     private static final String UA_ANDROID_VR =
@@ -198,8 +202,8 @@ public final class YouTubeExtractor {
         String artwork = "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
         String lastError = "Поток YouTube недоступен";
 
-        // Шаг 2: VISIONOS (1.02) -> ANDROID_VR -> WEB (с poToken)
-        String[] clientOrder = {"VISIONOS", "ANDROID_VR", "WEB"};
+        // Шаг 2: IOS -> ANDROID (прямой M4A itag 140 без кук/n-token/poToken) -> VISIONOS -> ANDROID_VR -> WEB
+        String[] clientOrder = {"IOS", "ANDROID", "VISIONOS", "ANDROID_VR", "WEB"};
         for (String clientKey : clientOrder) {
             try {
                 JsonObject resp = requestPlayer(http, clientKey, videoId, visitorData, cleanCookies);
@@ -234,11 +238,9 @@ public final class YouTubeExtractor {
                 List<StreamCandidate> found = collectCandidates(http, streaming, baseJs, dlHeaders);
                 if (!found.isEmpty()) {
                     allCandidates.addAll(found);
-                    // Если VISIONOS отдал рабочие потоки — сразу возвращаем их, но ANDROID_VR/WEB не дергаем лишний раз
-                    // (при HTTP 403 на скачивании вызывающая сторона может вызвать fallbackCandidates).
-                    if ("VISIONOS".equals(clientKey) || !allCandidates.isEmpty()) {
-                        return new ExtractionResult(videoId, artist, title, durationSec, artwork, allCandidates);
-                    }
+                    // Возвращаем найденных кандидатов сразу, чтобы ускорить старт;
+                    // при HTTP 403 вызывающая сторона доберёт резерв через extractFallbackCandidates.
+                    return new ExtractionResult(videoId, artist, title, durationSec, artwork, allCandidates);
                 } else {
                     lastError = "YouTube (" + clientKey + "): не найдены аудиоформаты";
                 }
@@ -259,7 +261,7 @@ public final class YouTubeExtractor {
         String baseJs = cachedBaseJs;
         String visitorData = cachedVisitorData;
         String cleanCookies = normalizeCookiesInput(cookies);
-        for (String clientKey : new String[]{"ANDROID_VR", "WEB"}) {
+        for (String clientKey : new String[]{"ANDROID", "VISIONOS", "ANDROID_VR", "WEB"}) {
             try {
                 JsonObject resp = requestPlayer(http, clientKey, videoId, visitorData, cleanCookies);
                 JsonObject pStatus = getObj(resp, "playabilityStatus");
@@ -321,6 +323,31 @@ public final class YouTubeExtractor {
             .header("Origin", "https://www.youtube.com");
 
         switch (clientKey) {
+            case "IOS" -> {
+                clientObj.addProperty("clientName", "IOS");
+                clientObj.addProperty("clientVersion", "20.10.4");
+                clientObj.addProperty("deviceMake", "Apple");
+                clientObj.addProperty("deviceModel", "iPhone16,2");
+                clientObj.addProperty("osName", "iPhone");
+                clientObj.addProperty("osVersion", "18.3.2.22D82");
+                clientObj.addProperty("hl", "en");
+                clientObj.addProperty("gl", "US");
+                req.header("X-Youtube-Client-Name", "5");
+                req.header("X-Youtube-Client-Version", "20.10.4");
+                req.header("User-Agent", UA_IOS);
+            }
+            case "ANDROID" -> {
+                clientObj.addProperty("clientName", "ANDROID");
+                clientObj.addProperty("clientVersion", "20.10.38");
+                clientObj.addProperty("androidSdkVersion", 34);
+                clientObj.addProperty("osName", "Android");
+                clientObj.addProperty("osVersion", "14");
+                clientObj.addProperty("hl", "en");
+                clientObj.addProperty("gl", "US");
+                req.header("X-Youtube-Client-Name", "3");
+                req.header("X-Youtube-Client-Version", "20.10.38");
+                req.header("User-Agent", UA_ANDROID);
+            }
             case "VISIONOS" -> {
                 clientObj.addProperty("clientName", "VISIONOS");
                 clientObj.addProperty("clientVersion", "1.02");
@@ -398,7 +425,13 @@ public final class YouTubeExtractor {
         return JsonParser.parseString(resp.body()).getAsJsonObject();
     }
 
-    private static Map<String, String> downloadHeadersFor(String clientKey, String cookies) {
+    public static Map<String, String> downloadHeadersFor(String clientKey, String cookies) {
+        if ("IOS".equals(clientKey)) {
+            return Map.of("User-Agent", UA_IOS);
+        }
+        if ("ANDROID".equals(clientKey)) {
+            return Map.of("User-Agent", UA_ANDROID);
+        }
         Map<String, String> h = new LinkedHashMap<>();
         String ua = switch (clientKey) {
             case "VISIONOS" -> UA_VISIONOS;

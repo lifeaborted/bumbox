@@ -97,6 +97,26 @@ class AuthParsersTest {
     }
 
     @Test
+    void youtubeMobileClientsOmitCookiesAndKeepMultiCandidateDescriptor() {
+        Map<String, String> iosHeaders = YouTubeExtractor.downloadHeadersFor("IOS", "SAPISID=secret");
+        assertEquals(1, iosHeaders.size());
+        assertTrue(iosHeaders.get("User-Agent").contains("com.google.ios.youtube/"));
+        assertFalse(iosHeaders.containsKey("Cookie"));
+
+        Map<String, String> androidHeaders = YouTubeExtractor.downloadHeadersFor("ANDROID", "SAPISID=secret");
+        assertEquals(1, androidHeaders.size());
+        assertTrue(androidHeaders.get("User-Agent").contains("com.google.android.youtube/"));
+        assertFalse(androidHeaders.containsKey("Cookie"));
+
+        var c1 = new YouTubeExtractor.StreamCandidate("https://a.example/1", false, iosHeaders);
+        var c2 = new YouTubeExtractor.StreamCandidate("https://b.example/2", true, androidHeaders);
+        var desc = new TrackProviders.StreamDescriptor(
+            "youtube", "Artist", "Title", 180, 0xFF3333, "", c1.url(), c1.headers(), c1.hls(), List.of(c1, c2)
+        );
+        assertEquals(2, desc.candidates().size());
+    }
+
+    @Test
     void detectsPlaylistUrlsAcrossProviders() {
         assertTrue(TrackProviders.isPlaylistUrl("https://www.youtube.com/playlist?list=PLabcDEF123_-xyz"));
         assertEquals("PLabcDEF123_-xyz", TrackProviders.extractYouTubePlaylistId("https://www.youtube.com/playlist?list=PLabcDEF123_-xyz"));

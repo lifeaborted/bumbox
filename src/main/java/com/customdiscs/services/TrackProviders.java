@@ -41,7 +41,14 @@ public final class TrackProviders {
     /** Облегчённый дескриптор потока без скачивания аудиофайла целиком (для мгновенного стриминга и префетча). */
     public record StreamDescriptor(String source, String artist, String title, int durationSec,
                                    int labelColor, String artwork, String streamUrl,
-                                   Map<String, String> headers, boolean hls) {}
+                                   Map<String, String> headers, boolean hls,
+                                   List<YouTubeExtractor.StreamCandidate> candidates) {
+        public StreamDescriptor(String source, String artist, String title, int durationSec,
+                                int labelColor, String artwork, String streamUrl,
+                                Map<String, String> headers, boolean hls) {
+            this(source, artist, title, durationSec, labelColor, artwork, streamUrl, headers, hls, List.of());
+        }
+    }
 
     /** Резолвит метаданные и прямую ссылку на поток без предварительного скачивания аудио. */
     public static StreamDescriptor resolveStreamDescriptor(String url, TokenStore tokens) throws Exception {
@@ -52,8 +59,21 @@ public final class TrackProviders {
         throw new IllegalArgumentException("Неподдерживаемый сервис: " + url);
     }
 
-    /** Открывает живой прогрессивный InputStream (для HLS — параллельный 3-сегментный пайплайн с демуксом на лету). */
+    /** Открывает живой прогрессивный InputStream (с перебором резервных кандидатов при HTTP 403). */
     public static InputStream openStreamingAudio(StreamDescriptor desc) throws Exception {
+        List<YouTubeExtractor.StreamCandidate> cands = desc.candidates();
+        if (cands != null && !cands.isEmpty()) {
+            Exception lastErr = null;
+            for (YouTubeExtractor.StreamCandidate c : cands) {
+                try {
+                    return c.hls() ? openHlsStreaming(c.url(), c.headers()) : openStream(c.url(), c.headers());
+                } catch (Exception e) {
+                    LOGGER.warn("Streaming candidate failed ({}): {}", desc.source(), e.getMessage());
+                    lastErr = e;
+                }
+            }
+            if (lastErr != null) throw lastErr;
+        }
         if (desc.hls()) {
             return openHlsStreaming(desc.streamUrl(), desc.headers());
         }
@@ -851,10 +871,9 @@ public final class TrackProviders {
         if (candidates.isEmpty()) {
             throw new IOException("YouTube не вернул аудиопотоки (проверьте ссылку/cookies)");
         }
-        // Берём первый рабочий кандидат (HLS VisionOS идёт первым — стартует мгновенно!)
         YouTubeExtractor.StreamCandidate chosen = candidates.get(0);
         return new StreamDescriptor("youtube", ext.artist(), ext.title(), ext.durationSec(), 0xFF3333,
-            ext.artworkUrl(), chosen.url(), chosen.headers(), chosen.hls());
+            ext.artworkUrl(), chosen.url(), chosen.headers(), chosen.hls(), List.copyOf(candidates));
     }
 
     // 2. YouTube: полный порт YouTubeExtractor (VisionOS -> AndroidVR -> Web + AST signatureCipher + HLS)

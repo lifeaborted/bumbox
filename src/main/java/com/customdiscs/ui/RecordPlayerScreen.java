@@ -329,7 +329,8 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             return;
         }
         sound.setBoomboxVolume(ClientBoomboxController.volume());
-        if (activeStationPos != null) {
+        if (activeStationPos != null && !activeStationPos.equals(BlockPos.ZERO)) {
+            sound.setWorldPosition(activeStationPos.getX() + 0.5, activeStationPos.getY() + 1.0, activeStationPos.getZ() + 0.5);
             LiveAudioClientManager.updateActiveTransmit(
                 true, activeStationPos.getX() + 0.5, activeStationPos.getY() + 1.0, activeStationPos.getZ() + 0.5,
                 ClientBoomboxController.volume(), streamPaused
@@ -383,7 +384,11 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             BoomboxSoundInstance nextSound = new BoomboxSoundInstance(
                 () -> ready.stream(), ClientBoomboxController::equalizer, tx
             );
-            nextSound.setPersonal();
+            if (stationPos != null && !stationPos.equals(BlockPos.ZERO)) {
+                nextSound.setWorldPosition(stationPos.getX() + 0.5, stationPos.getY() + 1.0, stationPos.getZ() + 0.5);
+            } else {
+                nextSound.setPersonal();
+            }
             nextSound.setBoomboxVolume(ClientBoomboxController.volume());
             streamSound = nextSound;
             streamData = ready.data();

@@ -83,7 +83,10 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
     public void setPaused(boolean paused) {
         this.paused = paused;
         BoomboxAudioStream stream = decoded;
-        if (stream != null) stream.setPaused(paused);
+        if (stream != null) {
+            stream.setSpatial(worldPositioned, this.x, this.y, this.z);
+            stream.setPaused(paused);
+        }
     }
 
     public boolean isPaused() {
@@ -105,6 +108,8 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
         this.x = 0.0;
         this.y = 0.0;
         this.z = 0.0;
+        BoomboxAudioStream stream = decoded;
+        if (stream != null) stream.setSpatial(false, 0.0, 0.0, 0.0);
     }
 
     public void setWorldPosition(double x, double y, double z) {
@@ -114,6 +119,8 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
         this.x = x;
         this.y = y;
         this.z = z;
+        BoomboxAudioStream stream = decoded;
+        if (stream != null) stream.setSpatial(true, x, y, z);
     }
 
     public void markStopped() {
@@ -137,7 +144,10 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
         }
         this.volume = ClientBoomboxController.volume();
         BoomboxAudioStream stream = decoded;
-        if (stream != null) stream.setPaused(paused);
+        if (stream != null) {
+            stream.setSpatial(worldPositioned, this.x, this.y, this.z);
+            stream.setPaused(paused);
+        }
     }
 
     public void setBoomboxVolume(float value) {
@@ -170,6 +180,7 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
             try {
                 PcmAudioSource src = sourceFactory.open();
                 BoomboxAudioStream stream = new BoomboxAudioStream(src, stateSupplier, transmitter);
+                stream.setSpatial(worldPositioned, this.x, this.y, this.z);
                 stream.setPaused(paused);
                 this.decoded = stream;
                 return stream;

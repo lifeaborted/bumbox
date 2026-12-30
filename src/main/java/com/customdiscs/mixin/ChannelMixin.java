@@ -38,8 +38,9 @@ public abstract class ChannelMixin {
 
     @Inject(method = "attachBufferStream", at = @At("HEAD"), cancellable = true)
     private void customdiscs$attachBoomboxStream(AudioStream audioStream, CallbackInfo ci) {
-        if (!(audioStream instanceof BoomboxAudioStream)) return;
+        if (!(audioStream instanceof BoomboxAudioStream boombox)) return;
         this.stream = audioStream;
+        applySpatial(boombox);
         AudioFormat format = audioStream.getFormat();
         int frameSize = Math.max(1, format.getFrameSize());
         int chunkBytes = Math.max(frameSize, Math.round(format.getSampleRate() * frameSize * 0.08f));
@@ -55,15 +56,7 @@ public abstract class ChannelMixin {
             ci.cancel();
             return;
         }
-        if (boombox.isWorldPositioned()) {
-            this.setRelative(false);
-            this.linearAttenuation(64.0f);
-            this.setSelfPosition(new Vec3(boombox.worldX(), boombox.worldY(), boombox.worldZ()));
-        } else {
-            this.setRelative(true);
-            this.disableAttenuation();
-            this.setSelfPosition(Vec3.ZERO);
-        }
+        applySpatial(boombox);
 
         if (boombox.isPaused()) {
             if (this.playing()) {
@@ -72,6 +65,32 @@ public abstract class ChannelMixin {
             ci.cancel();
         } else if (this.getState() == AL10.AL_PAUSED) {
             this.unpause();
+        }
+    }
+
+    @Inject(method = "unpause", at = @At("HEAD"), cancellable = true)
+    private void customdiscs$blockUnpauseWhenPaused(CallbackInfo ci) {
+        if (this.stream instanceof BoomboxAudioStream boombox && boombox.isPaused()) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "play", at = @At("HEAD"), cancellable = true)
+    private void customdiscs$blockPlayWhenPaused(CallbackInfo ci) {
+        if (this.stream instanceof BoomboxAudioStream boombox && boombox.isPaused()) {
+            ci.cancel();
+        }
+    }
+
+    private void applySpatial(BoomboxAudioStream boombox) {
+        if (boombox.isWorldPositioned()) {
+            this.setRelative(false);
+            this.linearAttenuation(64.0f);
+            this.setSelfPosition(new Vec3(boombox.worldX(), boombox.worldY(), boombox.worldZ()));
+        } else {
+            this.setRelative(true);
+            this.disableAttenuation();
+            this.setSelfPosition(Vec3.ZERO);
         }
     }
 }

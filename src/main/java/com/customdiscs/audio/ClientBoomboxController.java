@@ -337,15 +337,24 @@ public final class ClientBoomboxController {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || data == null || stream == null) return;
         stopActive();
+        BoomboxLocation loc = findBoomboxLocation(mc, mc.player, boomboxId, List.of(data));
+        boolean dropped = loc.found() && loc.world();
+        double sx = dropped ? loc.x() : mc.player.getX();
+        double sy = dropped ? loc.y() : (mc.player.getY() + 1.0);
+        double sz = dropped ? loc.z() : mc.player.getZ();
         LiveAudioTransmitter tx = LiveAudioClientManager.beginBoomboxTransmit(
-            data, false, mc.player.getX(), mc.player.getY() + 1.0, mc.player.getZ(), volume
+            data, dropped, sx, sy, sz, volume
         );
         BoomboxSoundInstance sound = new BoomboxSoundInstance(
             () -> stream, ClientBoomboxController::equalizer, tx
         );
-        sound.setPersonal();
+        if (dropped) {
+            sound.setWorldPosition(loc.x(), loc.y(), loc.z());
+        } else {
+            sound.setPersonal();
+        }
         sound.setBoomboxVolume(volume);
-        String resolvedId = boomboxId == null ? "" : boomboxId;
+        String resolvedId = (boomboxId != null && !boomboxId.isEmpty()) ? boomboxId : loc.foundId();
         session = new Session(data, sound, List.of(data), 0, resolvedId);
         mc.getSoundManager().play(sound);
         RadioHud.startBoombox(data, sound, 0L);
