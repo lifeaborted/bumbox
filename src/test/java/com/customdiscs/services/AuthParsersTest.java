@@ -115,6 +115,34 @@ class AuthParsersTest {
         assertTrue(com.customdiscs.audio.CoverArt.isAllowedCoverHost("i.ytimg.com"));
         assertFalse(com.customdiscs.audio.CoverArt.isAllowedCoverHost("evil.example.com"));
         assertEquals("6287487", VkDeviceProfile.VK_HOST_CLIENT_ID);
+        assertEquals("2685278", VkDeviceProfile.KATE_CLIENT_ID);
+        assertTrue(VkDeviceProfile.KATE_OAUTH_URL.contains("client_id=2685278"));
+        assertTrue(VkDeviceProfile.KATE_OAUTH_URL.contains("offline"));
+    }
+
+    @Test
+    void selectsPasswordlessVkGrantWhenNeedPasswordIsFalse() {
+        // Когда VK возвращает flow_name="need_password_and_validation", но verification_method="codegen"
+        // и need_password=false — клиент НЕ должен требовать пароль и НЕ должен слать grant_type=password!
+        assertFalse(VkAuthClient.shouldRequirePassword("codegen", false));
+        assertFalse(VkAuthClient.shouldRequirePassword("push", false));
+        assertFalse(VkAuthClient.shouldRequirePassword("sms", false));
+        assertTrue(VkAuthClient.shouldRequirePassword("password", false));
+        assertTrue(VkAuthClient.shouldRequirePassword("codegen", true));
+
+        assertEquals("without_password", VkAuthClient.selectGrantType("codegen", true, "typed_password"));
+        assertEquals("without_password", VkAuthClient.selectGrantType("push", true, ""));
+        assertEquals("phone_confirmation_sid", VkAuthClient.selectGrantType("sms", true, "typed_password"));
+        assertEquals("phone_confirmation_sid", VkAuthClient.selectGrantType("callreset", true, ""));
+        assertEquals("password", VkAuthClient.selectGrantType("password", false, "typed_password"));
+
+        // Бессрочный токен Kate Mobile (expires_in=0 -> expiresAt == 0)
+        VkAuthClient.ParsedVkHost kate = VkAuthClient.parseVkHostInput(
+            "https://oauth.vk.com/blank.html#access_token=vk1.a.kate_offline_token_12345&expires_in=0&user_id=42"
+        );
+        assertNotNull(kate);
+        assertEquals(0L, kate.expiresAt());
+        assertEquals("42", kate.userId());
     }
 
     @Test

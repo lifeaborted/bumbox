@@ -85,6 +85,7 @@ public final class VkAuthClient {
         public String flowName = "";
         public String verificationMethod = "";
         public boolean needPassword = false;
+        public boolean preferPasswordless = false;
         public boolean captchaFromTokenStep = false;
         public String lastCaptchaSid = "";
         public String lastCaptchaKey = "";
@@ -163,6 +164,7 @@ public final class VkAuthClient {
         s.flowName = "";
         s.verificationMethod = "";
         s.needPassword = false;
+        s.preferPasswordless = false;
         s.captchaFromTokenStep = false;
         s.lastCaptchaSid = "";
         s.lastCaptchaKey = "";
@@ -277,33 +279,51 @@ public final class VkAuthClient {
         LOGGER.info("VkAuth: validateAccount ok flow={}, method={}, need_password={}",
             s.flowName, s.verificationMethod, s.needPassword);
 
-        // Case 1: Account requires password
-        if ("password".equals(s.verificationMethod) || s.needPassword || s.flowName.contains("password")) {
-            if (s.savedPassword.isEmpty()) {
-                return new LoginResult.PasswordRequired(s.sid);
-            }
-            if (!s.verificationMethod.isEmpty() && !"password".equals(s.verificationMethod) && s.savedCode.isEmpty()) {
-                return new LoginResult.CodeRequired(s.verificationMethod, s.sid, phoneMask);
-            }
-            return requestToken(s);
-        }
+        // В соответствии с нативным Android-клиентом VK (VK_ANDROID_AUTH_FLOW.md §4):
+        // ориентируемся ТОЛЬКО на verification_method == "password" и флаг next_step.need_password,
+        // НЕ проверяя flow_name.contains("password") (т.к. VK отдаёт flow_name="need_password_and_validation"
+        // при need_password=false, разрешая беспарольный вход по 2FA/Push/SMS без лимита паролей).
+        boolean passwordRequired = shouldRequirePassword(s.verificationMethod, s.needPassword);
 
-        // Case 2: 2FA / push / codegen / sms without password
-        if (!s.verificationMethod.isEmpty()) {
+        // Case 1: Беспарольный вход (2FA codegen / push / sms / callreset / email без пароля)
+        if (!passwordRequired && !s.verificationMethod.isEmpty()) {
+            s.preferPasswordless = true;
             if (s.savedCode.isEmpty()) {
                 return new LoginResult.CodeRequired(s.verificationMethod, s.sid, phoneMask);
             }
             return requestToken(s);
         }
 
-        // Fallback
+        // Case 2: Сервер явно требует пароль
+        s.preferPasswordless = false;
         if (s.savedPassword.isEmpty()) {
             return new LoginResult.PasswordRequired(s.sid);
+        }
+        if (!s.verificationMethod.isEmpty() && !"password".equals(s.verificationMethod) && s.savedCode.isEmpty()) {
+            return new LoginResult.CodeRequired(s.verificationMethod, s.sid, phoneMask);
         }
         return requestToken(s);
     }
 
+    static boolean shouldRequirePassword(String verificationMethod, boolean needPassword) {
+        return "password".equals(verificationMethod) || needPassword;
+    }
+
+    static String selectGrantType(String verificationMethod, boolean preferPasswordless, String savedPassword) {
+        if (!preferPasswordless && savedPassword != null && !savedPassword.isEmpty()) {
+            return "password";
+        }
+        if ("sms".equals(verificationMethod) || "callreset".equals(verificationMethod)) {
+            return "phone_confirmation_sid";
+        }
+        return "without_password";
+    }
+
     private static LoginResult requestToken(LoginSession s) {
+        return requestTokenInternal(s, true);
+    }
+
+    private static LoginResult requestTokenInternal(LoginSession s, boolean allowFallback) {
         try {
             Map<String, String> params = new LinkedHashMap<>();
             params.put("scope", "all");
@@ -314,6 +334,7 @@ public final class VkAuthClient {
             params.put("libverify_support", "1");
             params.put("device_trusted_hash_support", "1");
             params.put("supported_ways", "push,email");
+            params.put("flow_type", "tg_flow");
             params.put("sak_version", "1.142");
             params.put("v", VkDeviceProfile.API_VERSION_AUTH);
             params.put("https", "1");
@@ -321,31 +342,24 @@ public final class VkAuthClient {
             params.put("lang", "ru");
             params.put("device_id", s.deviceId);
             params.put("anonymous_token", s.anonymToken);
-
-            if (!s.flowName.isEmpty()) {
-                params.put("flow_type", s.flowName);
+            if (s.trustedHash != null && !s.trustedHash.isEmpty()) {
+                params.put("device_trusted_hash", s.trustedHash);
             }
+
             String sidToUse = !s.validationSid.isEmpty() ? s.validationSid : s.sid;
             if (!sidToUse.isEmpty()) {
                 params.put("sid", sidToUse);
             }
 
-            if (!s.savedPassword.isEmpty()) {
-                params.put("grant_type", "password");
+            String grantType = selectGrantType(s.verificationMethod, s.preferPasswordless, s.savedPassword);
+            params.put("grant_type", grantType);
+            if ("password".equals(grantType)) {
                 params.put("password", s.savedPassword);
-                if (!s.savedCode.isEmpty()) {
-                    params.put("code", s.savedCode);
-                }
-            } else {
-                if ("sms".equals(s.verificationMethod) || "callreset".equals(s.verificationMethod)) {
-                    params.put("grant_type", "phone_confirmation_sid");
-                } else {
-                    params.put("grant_type", "without_password");
-                    params.put("password", "");
-                }
-                if (!s.savedCode.isEmpty()) {
-                    params.put("code", s.savedCode);
-                }
+            } else if ("without_password".equals(grantType)) {
+                params.put("password", "");
+            }
+            if (!s.savedCode.isEmpty()) {
+                params.put("code", s.savedCode);
             }
 
             if (!s.lastCaptchaSid.isEmpty() && !s.lastCaptchaKey.isEmpty()) {
@@ -376,19 +390,44 @@ public final class VkAuthClient {
                     if (s.validationSid.isEmpty()) s.validationSid = getStr(root, "sid", "");
                     String valType = getStr(root, "validation_type", "2fa");
                     if (valType.isEmpty()) valType = "2fa";
+                    s.verificationMethod = valType;
+                    s.savedCode = "";
                     String mask = getStr(root, "phone_mask", "");
                     LOGGER.info("VkAuth: 2FA required ({})", valType);
                     return new LoginResult.CodeRequired(valType, s.validationSid, mask);
                 }
 
-                s.savedPassword = "";
-                s.savedCode = "";
                 String desc = getStr(root, "error_description", "");
                 if (desc.isEmpty() && root.has("ban_info") && root.get("ban_info").isJsonObject()) {
                     desc = getStr(root.getAsJsonObject("ban_info"), "message", "");
                 }
                 if (desc.isEmpty()) desc = extractError(root);
-                LOGGER.warn("VkAuth: /oauth/token error: {}", desc);
+                String lowerDesc = desc.toLowerCase(java.util.Locale.ROOT);
+
+                // Если without_password вернул запрос пароля — переключаемся на пароль
+                if (!"password".equals(grantType) && ("need_password".equals(errStr)
+                    || lowerDesc.contains("need_password") || lowerDesc.contains("введите пароль"))) {
+                    s.preferPasswordless = false;
+                    s.needPassword = true;
+                    if (allowFallback && !s.savedPassword.isEmpty()) {
+                        return requestTokenInternal(s, false);
+                    }
+                    return new LoginResult.PasswordRequired(sidToUse);
+                }
+
+                // Если вход по паролю заблокирован лимитом попыток, но уже есть 2FA-код — пробуем without_password
+                if ("password".equals(grantType) && allowFallback && !s.savedCode.isEmpty()
+                    && (lowerDesc.contains("слишком много попыток") || lowerDesc.contains("too many"))) {
+                    LOGGER.info("VkAuth: password grant rate-limited, retrying without_password with 2FA code");
+                    s.preferPasswordless = true;
+                    return requestTokenInternal(s, false);
+                }
+
+                s.savedCode = "";
+                if ("password".equals(grantType)) {
+                    s.savedPassword = "";
+                }
+                LOGGER.warn("VkAuth: /oauth/token error (grant={}): {}", grantType, desc);
                 return new LoginResult.Error("Ошибка авторизации: " + desc);
             }
 
@@ -670,26 +709,28 @@ public final class VkAuthClient {
             return new ValidationResult(false, "", "Пустой токен VK");
         }
         try {
+            boolean hasSecret = secret != null && !secret.isBlank();
+            String apiVer = hasSecret ? VkDeviceProfile.API_VERSION_AUDIO : VkDeviceProfile.API_VERSION_KATE_FALLBACK;
             var ordered = java.util.List.of(
                 Map.entry("access_token", accessToken),
-                Map.entry("v", VkDeviceProfile.API_VERSION_AUDIO),
+                Map.entry("v", apiVer),
                 Map.entry("fields", "deactivated"),
                 Map.entry("lang", "ru"),
                 Map.entry("https", "1")
             );
-            String sig = VkDeviceProfile.calculateSig("users.get", ordered, secret);
+            String sig = hasSecret ? VkDeviceProfile.calculateSig("users.get", ordered, secret) : "";
             Map<String, String> params = new LinkedHashMap<>();
             for (var e : ordered) params.put(e.getKey(), e.getValue());
             if (!sig.isEmpty()) params.put("sig", sig);
 
-            HttpRequest req = HttpRequest.newBuilder(URI.create(VkDeviceProfile.API_BASE + "/method/users.get"))
+            HttpRequest.Builder reqB = HttpRequest.newBuilder(URI.create(VkDeviceProfile.API_BASE + "/method/users.get"))
                 .timeout(Duration.ofSeconds(12))
                 .header("Content-Type", "application/x-www-form-urlencoded")
-                .header("User-Agent", VkDeviceProfile.UA_AUDIO)
-                .header("x-vk-android-client", "new")
-                .header("x-screen", "nowhere")
-                .POST(HttpRequest.BodyPublishers.ofString(encodeForm(params)))
-                .build();
+                .header("User-Agent", hasSecret ? VkDeviceProfile.UA_AUDIO : VkDeviceProfile.UA_KATE);
+            if (hasSecret) {
+                reqB.header("x-vk-android-client", "new").header("x-screen", "nowhere");
+            }
+            HttpRequest req = reqB.POST(HttpRequest.BodyPublishers.ofString(encodeForm(params))).build();
             String body = HTTP.send(req, HttpResponse.BodyHandlers.ofString()).body();
             JsonObject root = JsonParser.parseString(body).getAsJsonObject();
             if (root.has("error")) {

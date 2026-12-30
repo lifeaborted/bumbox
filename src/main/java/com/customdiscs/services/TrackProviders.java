@@ -778,7 +778,9 @@ public final class TrackProviders {
             throw new IOException("VK не отдал поток (проверьте токен/доступность трека)");
         }
 
-        Map<String, String> dlHeaders = Map.of("User-Agent", VkDeviceProfile.UA_AUDIO);
+        Map<String, String> dlHeaders = Map.of(
+            "User-Agent", active.vkSecret().isBlank() ? VkDeviceProfile.UA_KATE : VkDeviceProfile.UA_AUDIO
+        );
         String artwork = pickVkArtwork(item);
         return new StreamDescriptor("vk", artist, title, durationSec, 0x2787F5, artwork,
             streamUrl, dlHeaders, isHlsUrl(streamUrl));
@@ -803,20 +805,54 @@ public final class TrackProviders {
     private static JsonObject vkSignedPost(
         String method, List<Map.Entry<String, String>> orderedParams, String secret
     ) throws Exception {
-        String sig = VkDeviceProfile.calculateSig(method, orderedParams, secret);
+        boolean hasSecret = secret != null && !secret.isBlank();
+        if (hasSecret) {
+            return vkPostRaw(method, orderedParams, secret, VkDeviceProfile.UA_AUDIO, true);
+        }
+        // Бессрочный токен Kate Mobile (2685278) или токен без secret (VK_API_DOCUMENTATION.md §9.4):
+        // без sig и с User-Agent KateMobileAndroid; при устаревшей версии/клиенте — автоматический фолбэк.
+        JsonObject root = vkPostRaw(method, orderedParams, "", VkDeviceProfile.UA_KATE, false);
+        if (root.has("error") && root.get("error").isJsonObject()) {
+            int code = root.getAsJsonObject("error").has("error_code")
+                ? root.getAsJsonObject("error").get("error_code").getAsInt() : 0;
+            if (code == 8) {
+                List<Map.Entry<String, String>> updatedVer = new ArrayList<>(orderedParams.size());
+                for (var e : orderedParams) {
+                    updatedVer.add("v".equals(e.getKey())
+                        ? Map.entry("v", VkDeviceProfile.API_VERSION_KATE_FALLBACK) : e);
+                }
+                root = vkPostRaw(method, updatedVer, "", VkDeviceProfile.UA_KATE, false);
+            } else if (code == 5 || code == 25) {
+                JsonObject alt = vkPostRaw(method, orderedParams, "", VkDeviceProfile.UA_AUDIO, true);
+                if (!alt.has("error")) {
+                    return alt;
+                }
+            }
+        }
+        return root;
+    }
+
+    private static JsonObject vkPostRaw(
+        String method, List<Map.Entry<String, String>> orderedParams,
+        String secret, String userAgent, boolean androidHeaders
+    ) throws Exception {
+        String sig = (secret != null && !secret.isBlank())
+            ? VkDeviceProfile.calculateSig(method, orderedParams, secret) : "";
         Map<String, String> form = new LinkedHashMap<>();
         for (var e : orderedParams) form.put(e.getKey(), e.getValue());
         if (!sig.isEmpty()) form.put("sig", sig);
 
-        HttpRequest req = HttpRequest.newBuilder(URI.create(VkDeviceProfile.API_BASE + "/method/" + method))
+        HttpRequest.Builder reqB = HttpRequest.newBuilder(URI.create(VkDeviceProfile.API_BASE + "/method/" + method))
             .timeout(Duration.ofSeconds(15))
             .header("Content-Type", "application/x-www-form-urlencoded")
-            .header("User-Agent", VkDeviceProfile.UA_AUDIO)
-            .header("x-vk-android-client", "new")
-            .header("x-screen", "nowhere")
-            .POST(HttpRequest.BodyPublishers.ofString(VkAuthClient.encodeForm(form)))
-            .build();
-        HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+            .header("User-Agent", userAgent);
+        if (androidHeaders) {
+            reqB.header("x-vk-android-client", "new").header("x-screen", "nowhere");
+        }
+        HttpResponse<String> resp = HTTP.send(
+            reqB.POST(HttpRequest.BodyPublishers.ofString(VkAuthClient.encodeForm(form))).build(),
+            HttpResponse.BodyHandlers.ofString()
+        );
         if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
             throw new IOException("VK HTTP " + resp.statusCode());
         }

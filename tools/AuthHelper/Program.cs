@@ -11,8 +11,10 @@ namespace CustomDiscs.AuthHelper;
 
 static class Program
 {
+    // Kate Mobile (2685278) с правами audio,video,offline выдаёт БЕССРОЧНЫЙ токен (expires_in=0)
+    // и открывает официальную страницу VK ID с поддержкой входа по QR + 6-значному коду подтверждения.
     private const string VkAuthUrl =
-        "https://oauth.vk.com/authorize?client_id=6287487&display=page&redirect_uri=https://oauth.vk.com/blank.html&scope=audio,offline&response_type=token&v=5.131";
+        "https://oauth.vk.com/authorize?client_id=2685278&display=page&redirect_uri=https://oauth.vk.com/blank.html&scope=audio,video,offline&response_type=token&v=5.131";
     private const string YandexAuthUrl =
         "https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d";
     private const string YouTubeUrl = "https://www.youtube.com/";
@@ -42,6 +44,7 @@ static class Program
         private readonly WebView2 _webView;
         private readonly Label _statusLabel;
         private readonly Button _captureBtn;
+        private readonly Button _resetSessionBtn;
         private bool _finished;
         public bool Succeeded { get; private set; }
 
@@ -54,10 +57,10 @@ static class Program
             {
                 "yandex" => "CustomDiscs — Вход в Яндекс Музыку",
                 "youtube" => "CustomDiscs — Вход в YouTube (cookies)",
-                _ => "CustomDiscs — Вход в VK (6287487)"
+                _ => "CustomDiscs — Вход в VK (QR + 6-значный код → бессрочный токен)"
             };
-            Width = 900;
-            Height = 680;
+            Width = 940;
+            Height = 700;
             StartPosition = FormStartPosition.CenterScreen;
 
             var topBar = new Panel { Dock = DockStyle.Top, Height = 38, Padding = new Padding(8, 6, 8, 6) };
@@ -65,20 +68,33 @@ static class Program
             {
                 Dock = DockStyle.Fill,
                 TextAlign = System.Drawing.ContentAlignment.MiddleLeft,
-                Text = mode == "youtube"
-                    ? "Войдите в аккаунт YouTube и нажмите «Передать cookies»"
-                    : "Войдите в аккаунт — окно закроется автоматически после получения токена"
+                Text = mode switch
+                {
+                    "youtube" => "Войдите в аккаунт YouTube и нажмите «Передать cookies»",
+                    "vk" => "Отсканируйте QR-код (и введите 6-значный код из приложения VK) — окно закроется само",
+                    _ => "Войдите в аккаунт — окно закроется автоматически после получения токена"
+                }
             };
             _captureBtn = new Button
             {
                 Dock = DockStyle.Right,
-                Width = 170,
+                Width = 160,
                 Text = "Передать cookies",
                 Visible = mode == "youtube"
             };
             _captureBtn.Click += async (_, _) => await CaptureYouTubeCookiesAsync();
+
+            _resetSessionBtn = new Button
+            {
+                Dock = DockStyle.Right,
+                Width = 140,
+                Text = "Сменить аккаунт"
+            };
+            _resetSessionBtn.Click += (_, _) => ResetCookiesAndReload();
+
             topBar.Controls.Add(_statusLabel);
             topBar.Controls.Add(_captureBtn);
+            topBar.Controls.Add(_resetSessionBtn);
 
             _webView = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(_webView);
@@ -86,6 +102,13 @@ static class Program
 
             Load += async (_, _) => await InitWebViewAsync();
         }
+
+        private string GetStartUrl() => _mode switch
+        {
+            "yandex" => YandexAuthUrl,
+            "youtube" => YouTubeUrl,
+            _ => VkAuthUrl
+        };
 
         private async Task InitWebViewAsync()
         {
@@ -99,6 +122,14 @@ static class Program
                 var env = await CoreWebView2Environment.CreateAsync(null, userData);
                 await _webView.EnsureCoreWebView2Async(env);
 
+                _webView.CoreWebView2.NewWindowRequested += (_, e) =>
+                {
+                    if (_mode != "youtube" && !string.IsNullOrEmpty(e.Uri))
+                    {
+                        e.Handled = true;
+                        _webView.CoreWebView2.Navigate(e.Uri);
+                    }
+                };
                 _webView.CoreWebView2.NavigationStarting += (_, e) => CheckRedirectUrl(e.Uri);
                 _webView.CoreWebView2.SourceChanged += (_, _) => CheckRedirectUrl(_webView.CoreWebView2.Source);
                 _webView.CoreWebView2.NavigationCompleted += async (_, _) =>
@@ -110,13 +141,7 @@ static class Program
                     }
                 };
 
-                string startUrl = _mode switch
-                {
-                    "yandex" => YandexAuthUrl,
-                    "youtube" => YouTubeUrl,
-                    _ => VkAuthUrl
-                };
-                _webView.CoreWebView2.Navigate(startUrl);
+                _webView.CoreWebView2.Navigate(GetStartUrl());
             }
             catch (Exception ex)
             {
@@ -124,10 +149,27 @@ static class Program
             }
         }
 
+        private void ResetCookiesAndReload()
+        {
+            try
+            {
+                if (_webView.CoreWebView2 == null) return;
+                _webView.CoreWebView2.CookieManager.DeleteAllCookies();
+                _statusLabel.Text = "Сессия очищена — войдите заново (можно по QR-коду)";
+                _webView.CoreWebView2.Navigate(GetStartUrl());
+            }
+            catch (Exception ex)
+            {
+                _statusLabel.Text = "Ошибка сброса сессии: " + ex.Message;
+            }
+        }
+
         private void CheckRedirectUrl(string? url)
         {
             if (_finished || string.IsNullOrEmpty(url) || _mode == "youtube") return;
-            if (url.Contains("access_token=", StringComparison.OrdinalIgnoreCase))
+            if (url.Contains("#access_token=", StringComparison.OrdinalIgnoreCase) ||
+                url.Contains("&access_token=", StringComparison.OrdinalIgnoreCase) ||
+                url.Contains("?access_token=", StringComparison.OrdinalIgnoreCase))
             {
                 CompleteWithResult(url);
             }
