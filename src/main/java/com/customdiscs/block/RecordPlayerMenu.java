@@ -21,19 +21,19 @@ import java.util.List;
  * и отдельный съёмный слот под Антенну связи (ANTENNA_SLOT).
  */
 public final class RecordPlayerMenu extends AbstractContainerMenu {
-    public static final int GUI_WIDTH = 360;
-    public static final int GUI_HEIGHT = 244;
+    public static final int GUI_WIDTH = 230;
+    public static final int GUI_HEIGHT = 286;
     public static final int DISC_SLOT = 0;
     public static final int ANTENNA_SLOT = 1;
     public static final int INV_START = 2;
     public static final int HOTBAR_START = 29;
-    public static final int DISC_X = 14;
-    public static final int DISC_Y = 20;
-    public static final int ANTENNA_X = 14;
-    public static final int ANTENNA_Y = 42;
-    public static final int INV_X = 99;
-    public static final int INV_Y = 162;
-    public static final int HOTBAR_Y = 220;
+    public static final int DISC_X = 11;
+    public static final int DISC_Y = 19;
+    public static final int ANTENNA_X = 11;
+    public static final int ANTENNA_Y = 39;
+    public static final int INV_X = 34;
+    public static final int INV_Y = 198;
+    public static final int HOTBAR_Y = 260;
 
     private final Container container;
     private final BlockPos blockPos;

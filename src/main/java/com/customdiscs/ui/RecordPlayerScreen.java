@@ -8,7 +8,6 @@ import com.customdiscs.audio.OnlineStreamEngine;
 import com.customdiscs.block.RecordPlayerBlock;
 import com.customdiscs.block.RecordPlayerBlockEntity;
 import com.customdiscs.block.RecordPlayerMenu;
-import net.minecraft.world.phys.Vec3;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.data.TokenStore;
 import com.customdiscs.network.DiscNetworking;
@@ -23,6 +22,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -33,25 +33,32 @@ import java.util.Locale;
 import java.util.Random;
 
 /**
- * GUI 2×2 музыкальной станции в стиле «Ванилла+ Dark»:
- * - Два слота слева: пластинка/альбом (верхний) и съёмная Антенна связи (нижний).
- * - Вертикальный ползунок прокрутки (scrollbar) в списке треков.
- * - Мгновенный потоковый стриминг + предзагрузка следующего трека через OnlineStreamEngine.
+ * GUI 2×2 музыкальной станции в едином стиле Vanilla / Deepslate:
+ * - основное окно 240×250 со стандартной сеткой инвентаря 18×18 по центру (162px);
+ * - слоты пластинки/альбома и съёмной Антенны связи слева;
+ * - список треков и вкладки платформ (VK / Янд / YT / SC);
+ * - выдвижная боковая панель эквалайзера справа (идентична BoomboxScreen).
  */
 public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlayerMenu> {
     private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
 
-    private static final int LIST_X = 12;
-    private static final int LIST_Y = 74;
-    private static final int LIST_W = 336;
-    private static final int LIST_ROW_H = 14;
-    private static final int LIST_VISIBLE_ROWS = 5;
-    private static final int LIST_H = LIST_VISIBLE_ROWS * LIST_ROW_H;
+    private static final int INFO_WELL_X = 8;
+    private static final int INFO_WELL_Y = 16;
+    private static final int INFO_WELL_W = 214;
+    private static final int INFO_WELL_H = 44;
+
+    private static final int VOLUME_LEFT = 140;
+    private static final int VOLUME_WIDTH = 76;
+    private static final int VOLUME_Y = 49;
+
+    private static final int LIST_X = 8;
+    private static final int LIST_Y = 96;
+    private static final int LIST_W = 214;
+    private static final int LIST_ROW_H = 13;
+    private static final int LIST_VISIBLE_ROWS = 7;
+    private static final int LIST_H = LIST_VISIBLE_ROWS * LIST_ROW_H + 1;
     private static final int SCROLLBAR_W = 6;
     private static final int SCROLLBAR_X = LIST_X + LIST_W - SCROLLBAR_W - 1;
-    private static final int VOLUME_LEFT = 228;
-    private static final int VOLUME_WIDTH = 118;
-    private static final int VOLUME_Y = 58;
 
     private static final Random RANDOM = new Random();
     private static volatile List<TrackProviders.FavoriteTrack> favorites = List.of();
@@ -59,7 +66,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     private static volatile int activeFavIndex = -1;
     private static volatile boolean shuffle = false;
     private static volatile boolean loadingFavorites = false;
-    private static volatile String stationStatus = "Выберите сервис для загрузки избранного";
+    private static volatile String stationStatus = "Выберите сервис для загрузки";
     private static volatile BoomboxSoundInstance streamSound;
     private static volatile DiscTrackData streamData;
     private static volatile BlockPos activeStationPos;
@@ -69,15 +76,18 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     private static volatile long streamPausedAccumMs;
     private static volatile long streamPausedSinceMs;
 
+    private final EqualizerSidePanel eqPanel = new EqualizerSidePanel();
+
     private int scrollOffset = 0;
     private boolean draggingVolume;
     private boolean draggingScroll;
     private boolean hadDiscInSlot;
+    private Button eqToggleBtn;
+    private Button accHeaderBtn;
     private Button vkTabBtn;
     private Button yaTabBtn;
     private Button ytTabBtn;
     private Button scTabBtn;
-    private Button accBtn;
     private Button prevBtn;
     private Button playBtn;
     private Button nextBtn;
@@ -104,33 +114,44 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         hadDiscInSlot = menu.discData() != null;
         boolean bukkit = BukkitDeviceUi.active(menu);
 
-        vkTabBtn = addRenderableWidget(Button.builder(Component.literal("VK"), b -> selectService("vk"))
-            .bounds(x + 40, y + 19, bukkit ? 27 : 32, 16).build());
-        yaTabBtn = addRenderableWidget(Button.builder(Component.literal("Янд"), b -> selectService("yandex"))
-            .bounds(x + (bukkit ? 69 : 74), y + 19, bukkit ? 32 : 36, 16).build());
-        ytTabBtn = addRenderableWidget(Button.builder(Component.literal("YT"), b -> selectService("youtube"))
-            .bounds(x + (bukkit ? 103 : 112), y + 19, bukkit ? 25 : 28, 16).build());
-        scTabBtn = addRenderableWidget(Button.builder(Component.literal("SC"), b -> selectService("soundcloud"))
-            .bounds(x + (bukkit ? 130 : 142), y + 19, bukkit ? 25 : 28, 16).build());
-        accBtn = addRenderableWidget(Button.builder(Component.literal("Акк."),
-            b -> minecraft.setScreen(new AuthScreen(this)))
-            .bounds(x + (bukkit ? 157 : 174), y + 19, bukkit ? 29 : 34, 16).build());
+        accHeaderBtn = addRenderableWidget(Button.builder(
+            Component.literal("Акк."), b -> minecraft.setScreen(new AuthScreen(this)))
+            .bounds(x + imageWidth - 60, y + 2, 28, 13).build());
 
+        eqToggleBtn = addRenderableWidget(Button.builder(
+            Component.literal("EQ"), b -> {
+                EqualizerSidePanel.toggle();
+                eqPanel.syncWidgets();
+            }).bounds(x + imageWidth - 30, y + 2, 24, 13).build());
+
+        // Строка управления воспроизведением (y = 63)
         prevBtn = addRenderableWidget(Button.builder(Component.literal("|<"), b -> onPrev())
-            .bounds(x + 228, y + 19, 22, 16).build());
+            .bounds(x + 8, y + 63, 26, 14).build());
         playBtn = addRenderableWidget(Button.builder(Component.literal("▶"), b -> onTogglePause())
-            .bounds(x + 252, y + 19, 28, 16).build());
+            .bounds(x + 36, y + 63, 54, 14).build());
         nextBtn = addRenderableWidget(Button.builder(Component.literal(">|"), b -> onNext())
-            .bounds(x + 282, y + 19, 22, 16).build());
+            .bounds(x + 92, y + 63, 26, 14).build());
         shuffleBtn = addRenderableWidget(Button.builder(Component.literal("S"), b -> onToggleShuffle())
-            .bounds(x + 306, y + 19, 19, 16).build());
+            .bounds(x + 122, y + 63, 49, 14).build());
         repeatBtn = addRenderableWidget(Button.builder(Component.literal("R"), b -> onToggleRepeat())
-            .bounds(x + 327, y + 19, 19, 16).build());
+            .bounds(x + 173, y + 63, 49, 14).build());
+
+        // Строка вкладок платформ (y = 79) — Акк. в шапке окна
+        vkTabBtn = addRenderableWidget(Button.builder(Component.literal("VK"), b -> selectService("vk"))
+            .bounds(x + 8, y + 79, 36, 14).build());
+        yaTabBtn = addRenderableWidget(Button.builder(Component.literal("Янд"), b -> selectService("yandex"))
+            .bounds(x + 46, y + 79, 40, 14).build());
+        ytTabBtn = addRenderableWidget(Button.builder(Component.literal("YT"), b -> selectService("youtube"))
+            .bounds(x + 88, y + 79, 32, 14).build());
+        scTabBtn = addRenderableWidget(Button.builder(Component.literal("SC"), b -> selectService("soundcloud"))
+            .bounds(x + 122, y + 79, 32, 14).build());
         if (bukkit) {
             discTabBtn = addRenderableWidget(Button.builder(Component.literal("Диск"), button -> closeCatalog())
-                .bounds(x + 188, y + 19, 34, 16).build());
+                .bounds(x + 156, y + 79, 34, 14).build());
         }
         updateSourceButtons();
+
+        eqPanel.init(x + imageWidth + EqualizerSidePanel.GAP, y, this::addRenderableWidget);
     }
 
     private RecordPlayerBlockEntity blockEntity() {
@@ -177,7 +198,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         boolean bukkit = BukkitDeviceUi.active(menu);
         boolean available = hasAntenna() && (bukkit || !loadingFavorites);
         vkTabBtn.active = yaTabBtn.active = ytTabBtn.active = scTabBtn.active = available;
-        accBtn.active = true;
+        if (accHeaderBtn != null) accHeaderBtn.active = true;
         if (discTabBtn != null) discTabBtn.active = showingFavorites();
     }
 
@@ -248,7 +269,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         if (loadingFavorites) return;
         String service = activeService;
         loadingFavorites = true;
-        stationStatus = "Загрузка избранного (" + service.toUpperCase(Locale.ROOT) + ")…";
+        stationStatus = "Загрузка (" + service.toUpperCase(Locale.ROOT) + ")…";
         Thread.ofVirtual().start(() -> {
             try {
                 List<TrackProviders.FavoriteTrack> loaded = TrackProviders.fetchFavorites(service, TokenStore.load(), 100);
@@ -256,8 +277,8 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 activeFavIndex = -1;
                 scrollOffset = 0;
                 stationStatus = loaded.isEmpty()
-                    ? "Список избранного пуст"
-                    : "Загружено треков: " + loaded.size() + " — кликните по строке";
+                    ? "Избранное пусто"
+                    : "Треков: " + loaded.size();
             } catch (Exception e) {
                 LOGGER.warn("RecordPlayer: failed to load {} favorites: {}", service, e.getMessage());
                 stationStatus = "Ошибка: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
@@ -455,7 +476,6 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             stopStationStream();
             return;
         }
-        // Если со станции сняли антенну — сразу останавливаем сетевой поток
         if (activeStationPos != null && mc.level.getBlockEntity(activeStationPos) instanceof RecordPlayerBlockEntity be
             && !be.hasAntenna()) {
             OnlineStreamEngine.cancelAll();
@@ -548,14 +568,13 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         int y = topPos;
 
         ModUiTheme.drawPanel(g, x, y, imageWidth, imageHeight);
-        ModUiTheme.drawHeaderAccent(g, x + 6, y + 5, 9, hasAntenna() ? ModUiTheme.ACCENT : ModUiTheme.BRASS);
-        ModUiTheme.drawWell(g, x + 8, y + 16, imageWidth - 16, 134);
+        ModUiTheme.drawHeaderAccent(g, x + 6, y + 4, 9, hasAntenna() ? ModUiTheme.ACCENT : ModUiTheme.BRASS);
+        ModUiTheme.drawWell(g, x + INFO_WELL_X, y + INFO_WELL_Y, INFO_WELL_W, INFO_WELL_H);
 
         // Список треков
         int lx = x + LIST_X;
         int ly = y + LIST_Y;
-        g.fill(lx, ly, lx + LIST_W, ly + LIST_H, ModUiTheme.TRACK_BG);
-        g.renderOutline(lx, ly, LIST_W, LIST_H, ModUiTheme.WELL_LIGHT);
+        ModUiTheme.drawWell(g, lx, ly, LIST_W, LIST_H);
 
         int totalItems = currentListSize();
         int rowRight = x + SCROLLBAR_X - 2;
@@ -567,12 +586,13 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             for (int row = 0; row < LIST_VISIBLE_ROWS; row++) {
                 int idx = scrollOffset + row;
                 if (idx >= list.size()) break;
-                int ry = ly + row * LIST_ROW_H;
+                int ry = ly + row * LIST_ROW_H + 1;
+                int rowH = LIST_ROW_H - 1;
                 int bg = (isOnlineModeActive() && idx == activeFavIndex) ? ModUiTheme.ROW_ACTIVE
                     : (row % 2 == 0 ? ModUiTheme.ROW_EVEN : ModUiTheme.ROW_ODD);
-                g.fill(lx + 1, ry, rowRight, ry + LIST_ROW_H, bg);
-                if (mouseX >= lx + 1 && mouseX < rowRight && mouseY >= ry && mouseY < ry + LIST_ROW_H) {
-                    g.renderOutline(lx + 1, ry, rowRight - (lx + 1), LIST_ROW_H, ModUiTheme.ACCENT);
+                g.fill(lx + 1, ry, rowRight, ry + rowH, bg);
+                if (mouseX >= lx + 1 && mouseX < rowRight && mouseY >= ry && mouseY < ry + rowH) {
+                    g.renderOutline(lx + 1, ry, rowRight - (lx + 1), rowH, ModUiTheme.ACCENT);
                 }
             }
         } else {
@@ -582,14 +602,14 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             for (int row = 0; row < LIST_VISIBLE_ROWS; row++) {
                 int idx = scrollOffset + row;
                 if (idx >= slotList.size()) break;
-                int ry = ly + row * LIST_ROW_H;
+                int ry = ly + row * LIST_ROW_H + 1;
+                int rowH = LIST_ROW_H - 1;
                 int bg = (!isOnlineModeActive() && idx == curIdx) ? ModUiTheme.ROW_ACTIVE
                     : (row % 2 == 0 ? ModUiTheme.ROW_EVEN : ModUiTheme.ROW_ODD);
-                g.fill(lx + 1, ry, rowRight, ry + LIST_ROW_H, bg);
+                g.fill(lx + 1, ry, rowRight, ry + rowH, bg);
             }
         }
 
-        // Вертикальный ползунок прокрутки (scrollbar) — показывает реальный масштаб списка!
         drawScrollbar(g, x + SCROLLBAR_X, ly + 1, SCROLLBAR_W, LIST_H - 2,
             totalItems, LIST_VISIBLE_ROWS, scrollOffset, draggingScroll, mouseX, mouseY);
 
@@ -597,16 +617,18 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         ModUiTheme.drawBar(g, x + VOLUME_LEFT, y + VOLUME_Y, VOLUME_WIDTH, 5, ClientBoomboxController.volume());
         int fill = Math.round((VOLUME_WIDTH - 2) * ClientBoomboxController.volume());
         int knobX = Math.max(x + VOLUME_LEFT, Math.min(x + VOLUME_LEFT + VOLUME_WIDTH - 3, x + VOLUME_LEFT + fill));
-        g.fill(knobX, y + VOLUME_Y - 2, knobX + 3, y + VOLUME_Y + 7, ModUiTheme.ACCENT);
+        g.fill(knobX, y + VOLUME_Y - 2, knobX + 3, y + VOLUME_Y + 7, ModUiTheme.TEXT);
 
-        // Слоты (диск, съёмная антенна, инвентарь, хотбар)
+        // Стандартные 18×18 слоты (диск, антенна, инвентарь 9×3 по центру, хотбар)
         for (Slot slot : menu.slots) {
             ModUiTheme.drawSlot(g, x + slot.x, y + slot.y);
         }
-        // Тонкая латунная обводка слота антенны, чтобы визуально отличать его от слота пластинки
         int antX = x + RecordPlayerMenu.ANTENNA_X - 1;
         int antY = y + RecordPlayerMenu.ANTENNA_Y - 1;
         g.renderOutline(antX, antY, 18, 18, hasAntenna() ? ModUiTheme.ACCENT : ModUiTheme.BRASS);
+
+        // Выдвижная боковая панель эквалайзера справа
+        eqPanel.render(g, font, mouseX, mouseY);
     }
 
     static void drawScrollbar(GuiGraphics g, int sx, int sy, int sw, int sh,
@@ -614,7 +636,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                               boolean dragging, int mouseX, int mouseY) {
         g.fill(sx, sy, sx + sw, sy + sh, ModUiTheme.WELL_DARK);
         if (totalItems <= visibleRows) {
-            g.fill(sx + 1, sy + 1, sx + sw - 1, sy + sh - 1, 0xFF222630);
+            g.fill(sx + 1, sy + 1, sx + sw - 1, sy + sh - 1, 0xFF2B2B2E);
             return;
         }
         int maxScroll = totalItems - visibleRows;
@@ -632,22 +654,22 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         boolean bukkit = BukkitDeviceUi.active(menu);
         boolean antenna = hasAntenna();
 
-        g.drawString(font, clip(title.getString(), 180), 12, 5, ModUiTheme.TEXT, false);
-        String badge = antenna ? "✦ Антенна (онлайн)" : "Оффлайн (вставьте антенну)";
-        g.drawString(font, badge, imageWidth - 8 - font.width(badge), 5,
-            antenna ? ModUiTheme.ACCENT : ModUiTheme.MUTED, false);
+        g.drawString(font, clip(title.getString(), 90), 12, 4, ModUiTheme.PEACH, false);
+        String badge = antenna ? "● Онл" : "○ Офф";
+        g.drawString(font, badge, imageWidth - 64 - font.width(badge), 4,
+            antenna ? ModUiTheme.MINT : ModUiTheme.MUTED, false);
 
         var state = BukkitDeviceUi.state(menu);
         int trackIndex = state.getInt("customdiscs:track_index");
         boolean playingNow = bukkit ? state.getBoolean("customdiscs:playing") : isOnlineModeActive()
             ? !streamPaused
             : (be != null && be.isPlaying() && !be.isPaused());
-        if (playBtn != null) playBtn.setMessage(Component.literal(playingNow ? "II" : "▶"));
+        if (playBtn != null) playBtn.setMessage(Component.literal(playingNow ? "Пауза" : "Играть"));
 
         boolean shufNow = bukkit ? state.getBoolean("customdiscs:shuffle") : isOnlineModeActive() ? shuffle : (be != null && be.isShuffle());
         boolean repNow = bukkit ? state.getBoolean("customdiscs:repeat") : isOnlineModeActive() ? ClientBoomboxController.repeat() : (be != null && be.isRepeat());
-        if (shuffleBtn != null) shuffleBtn.setMessage(Component.literal(shufNow ? "S*" : "S"));
-        if (repeatBtn != null) repeatBtn.setMessage(Component.literal(repNow ? "R*" : "R"));
+        if (shuffleBtn != null) shuffleBtn.setMessage(Component.literal(shufNow ? "Перем*" : "Перем"));
+        if (repeatBtn != null) repeatBtn.setMessage(Component.literal(repNow ? "Повт*" : "Повт"));
 
         DiscTrackData cur = isOnlineModeActive() ? streamData : (be != null ? be.trackData() : menu.discData());
         if (bukkit && trackIndex >= 0 && trackIndex < menu.playlist().size()) cur = menu.playlist().get(trackIndex);
@@ -664,7 +686,13 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         } else if (isOnlineModeActive() && !favorites.isEmpty() && activeFavIndex >= 0) {
             nowLine = "#" + (activeFavIndex + 1) + " " + nowLine;
         }
-        g.drawString(font, clip(nowLine, 180), 40, 41, ModUiTheme.TEXT, false);
+        g.drawString(font, clip(nowLine, 180), 34, 19, ModUiTheme.TEXT, false);
+
+        String metaLine = cur == null
+            ? (antenna ? "Антенна подключена" : "Вставьте диск или антенну")
+            : (cur.artist().isBlank() ? cur.source().toUpperCase(Locale.ROOT)
+                : (cur.artist() + " • " + cur.source().toUpperCase(Locale.ROOT)));
+        g.drawString(font, clip(metaLine, 180), 34, 29, ModUiTheme.MUTED, false);
 
         String subLine;
         int subColor = ModUiTheme.ACCENT;
@@ -678,21 +706,28 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             subLine = state.getBoolean("customdiscs:paused") ? "Пауза (диск/альбом)"
                 : playingNow ? "Играет для всех рядом (64 бл.)" : "Готово к воспроизведению";
         } else if (be != null && cur != null) {
-            subLine = be.isPaused() ? "Пауза (диск/альбом)"
-                : be.isPlaying() ? "Играет для всех рядом (64 бл.)" : "Готово к воспроизведению";
+            subLine = be.isPaused() ? "Пауза"
+                : be.isPlaying() ? "Играет (64 бл.)" : "Готово";
             if (be.isPaused()) subColor = ModUiTheme.WARN;
         } else {
-            subLine = antenna ? stationStatus : "Вставьте диск или Антенну связи слева";
+            subLine = antenna ? stationStatus : "Оффлайн-режим";
             subColor = ModUiTheme.MUTED;
         }
         if (bukkit && showingFavorites() && !catalog.isEmpty()) subLine = catalogStatus;
-        g.drawString(font, clip(subLine, 180), 40, 54, subColor, false);
+        g.drawString(font, clip(subLine, 100), 34, 45, subColor, false);
 
         String volLabel = "Громк: " + Math.round(ClientBoomboxController.volume() * 100.0f) + "%";
-        g.drawString(font, volLabel, VOLUME_LEFT, 45, ModUiTheme.MUTED, false);
+        g.drawString(font, volLabel, VOLUME_LEFT, 39, ModUiTheme.MUTED, false);
+
+        if (antenna && loadingFavorites) {
+            g.drawString(font, "Загр…", 160, 82, ModUiTheme.WARN, false);
+        } else if (antenna && !favorites.isEmpty()) {
+            String cnt = favorites.size() + " тр.";
+            g.drawString(font, cnt, 222 - font.width(cnt), 82, ModUiTheme.ACCENT, false);
+        }
 
         int durRight = SCROLLBAR_X - 4;
-        int labelMaxW = durRight - (LIST_X + 5) - 34;
+        int labelMaxW = durRight - (LIST_X + 4) - 30;
 
         if (showingFavorites()) {
             List<TrackProviders.FavoriteTrack> list = visibleFavorites();
@@ -703,7 +738,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 int ry = LIST_Y + row * LIST_ROW_H + 3;
                 String label = (idx + 1) + ". " + t.artist() + " — " + t.title();
                 String dur = String.format(Locale.ROOT, "%d:%02d", t.durationSec() / 60, t.durationSec() % 60);
-                g.drawString(font, clip(label, labelMaxW), LIST_X + 5, ry,
+                g.drawString(font, clip(label, labelMaxW), LIST_X + 4, ry,
                     (isOnlineModeActive() && idx == activeFavIndex) ? ModUiTheme.ACCENT : ModUiTheme.TEXT, false);
                 g.drawString(font, dur, durRight - font.width(dur), ry, ModUiTheme.MUTED, false);
             }
@@ -719,15 +754,15 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 int ry = LIST_Y + row * LIST_ROW_H + 3;
                 String label = (idx + 1) + ". " + t.displayName();
                 String dur = String.format(Locale.ROOT, "%d:%02d", t.durationSec() / 60, t.durationSec() % 60);
-                g.drawString(font, clip(label, labelMaxW), LIST_X + 5, ry,
+                g.drawString(font, clip(label, labelMaxW), LIST_X + 4, ry,
                     (!isOnlineModeActive() && idx == curIdx) ? ModUiTheme.ACCENT : ModUiTheme.TEXT, false);
                 g.drawString(font, dur, durRight - font.width(dur), ry, ModUiTheme.MUTED, false);
             }
         } else {
             String hint = hasAntenna()
-                ? "Выбери сервис для просмотра избранного или вставь диск"
-                : "Вставь диск или установи Антенну связи в нижний слот слева";
-            g.drawString(font, clip(hint, LIST_W - 18), LIST_X + 6, LIST_Y + 30, ModUiTheme.MUTED, false);
+                ? "Нажмите VK / Янд / YT / SC или вставьте диск"
+                : "Вставьте диск или Антенну связи слева";
+            g.drawString(font, clip(hint, LIST_W - 14), LIST_X + 5, LIST_Y + 22, ModUiTheme.MUTED, false);
         }
     }
 
@@ -753,15 +788,20 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         if (playBtn != null) playBtn.active = hasAnyTrack;
         if (prevBtn != null) prevBtn.active = isOnlineModeActive() || menu.playlist().size() > 1;
         if (nextBtn != null) nextBtn.active = isOnlineModeActive() || menu.playlist().size() > 1;
+        if (eqToggleBtn != null) {
+            eqToggleBtn.setMessage(Component.literal(EqualizerSidePanel.isOpen() ? "EQ<" : "EQ>"));
+        }
+        eqPanel.syncWidgets();
 
         super.render(g, mouseX, mouseY, partialTick);
-        renderTooltip(g, mouseX, mouseY);
-
-        // Подсказки для пустых специализированных слотов
-        if (!menu.hasAntenna() && isHoveringSlot(mouseX, mouseY, RecordPlayerMenu.ANTENNA_X, RecordPlayerMenu.ANTENNA_Y)) {
-            g.renderTooltip(font, Component.translatable("gui.customdiscs.antenna_slot"), mouseX, mouseY);
-        } else if (menu.discData() == null && isHoveringSlot(mouseX, mouseY, RecordPlayerMenu.DISC_X, RecordPlayerMenu.DISC_Y)) {
-            g.renderTooltip(font, Component.translatable("gui.customdiscs.disc_slot"), mouseX, mouseY);
+        if (!eqPanel.renderTooltip(g, font, mouseX, mouseY)) {
+            if (!menu.hasAntenna() && isHoveringSlot(mouseX, mouseY, RecordPlayerMenu.ANTENNA_X, RecordPlayerMenu.ANTENNA_Y)) {
+                g.renderTooltip(font, Component.translatable("gui.customdiscs.antenna_slot"), mouseX, mouseY);
+            } else if (menu.discData() == null && isHoveringSlot(mouseX, mouseY, RecordPlayerMenu.DISC_X, RecordPlayerMenu.DISC_Y)) {
+                g.renderTooltip(font, Component.translatable("gui.customdiscs.disc_slot"), mouseX, mouseY);
+            } else {
+                renderTooltip(g, mouseX, mouseY);
+            }
         }
     }
 
@@ -772,8 +812,17 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     }
 
     @Override
+    protected boolean hasClickedOutside(double mouseX, double mouseY, int guiLeft, int guiTop, int button) {
+        if (eqPanel.contains(mouseX, mouseY)) return false;
+        return super.hasClickedOutside(mouseX, mouseY, guiLeft, guiTop, button);
+    }
+
+    @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (button == 0) {
+            if (eqPanel.mouseClicked(mouseX, mouseY, button)) {
+                return true;
+            }
             double rx = mouseX - leftPos;
             double ry = mouseY - topPos;
             if (rx >= VOLUME_LEFT - 4 && rx <= VOLUME_LEFT + VOLUME_WIDTH + 4
@@ -810,6 +859,9 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (eqPanel.mouseDragged(mouseX, mouseY, button)) {
+            return true;
+        }
         if (draggingVolume && button == 0) {
             applyVolume(mouseX);
             return true;
@@ -823,6 +875,9 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (eqPanel.mouseReleased(button)) {
+            return true;
+        }
         if (button == 0 && (draggingVolume || draggingScroll)) {
             if (draggingVolume) ClientBoomboxController.saveNow();
             draggingVolume = false;
@@ -834,6 +889,9 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (eqPanel.mouseScrolled(mouseX, mouseY, scrollY)) {
+            return true;
+        }
         int size = currentListSize();
         if (size > LIST_VISIBLE_ROWS && scrollY != 0.0) {
             int maxScroll = Math.max(0, size - LIST_VISIBLE_ROWS);

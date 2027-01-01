@@ -40,15 +40,15 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
     private static final float ORIGIN_Y = 1.0f + 13.8f / 16.0f;
     private static final float ORIGIN_Z = 7.36f / 16.0f;
 
-    private static final int OLED_BG = 0xFF0A1118;
-    private static final int PANEL_ALT = 0xFF0F1822;
-    private static final int CYAN = 0xFF45D4C6;
-    private static final int CYAN_DIM = 0xFF1C464D;
-    private static final int BRASS = 0xFFE0B45C;
-    private static final int WHITE = 0xFFF2F6FA;
-    private static final int MUTED = 0xFF93A1B0;
-    private static final int DIM = 0xFF5D6B7A;
-    private static final int DIVIDER = 0xFF233646;
+    private static final int OLED_BG = 0xFF161616;
+    private static final int PANEL_ALT = 0xFF1C1C1C;
+    private static final int CYAN = 0xFF99FFE4;
+    private static final int CYAN_DIM = 0xFF1C1C1C;
+    private static final int BRASS = 0xFFFFC799;
+    private static final int WHITE = 0xFFFFFFFF;
+    private static final int MUTED = 0xFFA0A0A0;
+    private static final int DIM = 0xFF7E7E7E;
+    private static final int DIVIDER = 0xFF2B2B2B;
 
     private static ResourceLocation whiteTexture;
 
@@ -206,12 +206,12 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
             rect(quad, screenPose, fullBright, overlay, bx, 74 - bh, bx + 4.0f, 74, 0.02f, i >= 9 ? BRASS : CYAN);
         }
 
-        // Широкий прогресс-бар внизу левой секции (x=6..135, y=94..99)
+        // Широкий прогресс-бар внизу левой секции (x=6..135, y=94..99) — Vesper Peach #FFC799
         float barX0 = 6, barX1 = 135, barY0 = 94, barY1 = 99;
         rect(quad, screenPose, fullBright, overlay, barX0, barY0, barX1, barY1, 0.02f, CYAN_DIM);
         if (progress > 0.003f) {
             float fillEnd = barX0 + (barX1 - barX0) * progress;
-            rect(quad, screenPose, fullBright, overlay, barX0, barY0, fillEnd, barY1, 0.04f, CYAN);
+            rect(quad, screenPose, fullBright, overlay, barX0, barY0, fillEnd, barY1, 0.04f, BRASS);
             rect(quad, screenPose, fullBright, overlay,
                 Math.max(barX0, fillEnd - 2), barY0 - 1.5f, Math.min(barX1, fillEnd + 1.5f), barY1 + 1.5f,
                 0.05f, WHITE);
@@ -221,22 +221,22 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         for (int i = 0; i < 5; i++) {
             float ry = 21 + i * 17.5f;
             rect(quad, screenPose, fullBright, overlay, 147, ry, SCREEN_W_PX - 5, ry + 15.0f, 0.02f,
-                i == 0 ? 0xFF13242E : PANEL_ALT);
+                i == 0 ? 0xFF232323 : PANEL_ALT);
             if (i == 0 && !upNext.isEmpty()) {
-                rect(quad, screenPose, fullBright, overlay, 147, ry, 149, ry + 15.0f, 0.03f, CYAN);
+                rect(quad, screenPose, fullBright, overlay, 147, ry, 149, ry + 15.0f, 0.03f, BRASS);
             }
         }
 
-        // Обложка — СТРОГО entityCutout (с backface culling, НЕ NoCull!), чтобы сзади никогда не просвечивала!
+        // Обложка — entityCutout с хорошим Z-отступом (0.14f), чтобы исключить Z-fighting с фоном экрана
         if (cover != null) {
             VertexConsumer cov = buffers.getBuffer(RenderType.entityCutout(cover));
-            texturedRect(cov, screenPose, fullBright, overlay, 7, 23, 59, 75, 0.04f);
+            texturedRect(cov, screenPose, fullBright, overlay, 7, 23, 59, 75, 0.14f);
         }
 
         // === ТЕКСТ ЛЕВОЙ И ПРАВОЙ СЕКЦИЙ ===
         Font font = Minecraft.getInstance().font;
         poses.pushPose();
-        poses.translate(0, 0, 0.08f);
+        poses.translate(0, 0, 0.24f);
 
         // Шапка левой секции
         String modeLabel = isPlaying ? "PLAY" : (isPaused ? "PAUSE" : "READY");
@@ -246,12 +246,17 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         drawScaledText(font, poses, buffers, modeLabel, 14, 5.5f, 0.72f, isPlaying ? CYAN : BRASS, fullBright);
 
         if (current != null) {
-            String titleScroll = marqueeText(font, current.title(), 84, timeMs, 0);
-            drawScaledText(font, poses, buffers, titleScroll, 66, 24, 0.80f, WHITE, fullBright);
+            // Безопасный отступ 4px правее рамки обложки (обложка кончается на x=60 → текст с x=64)
+            float textX = 64.0f;
+            float availScreenPx = 135.0f - textX - 2.0f; // 69px
+            int titleMaxFontPx = Math.max(30, (int) Math.floor(availScreenPx / 0.78f));
+            String titleScroll = marqueeText(font, current.title(), titleMaxFontPx, timeMs, 0);
+            drawScaledText(font, poses, buffers, titleScroll, textX, 24, 0.78f, WHITE, fullBright);
 
             String artistRaw = current.artist().isBlank() ? current.source().toUpperCase(Locale.ROOT) : current.artist();
-            String artistScroll = marqueeText(font, artistRaw, 96, timeMs, 1);
-            drawScaledText(font, poses, buffers, artistScroll, 66, 36, 0.70f, MUTED, fullBright);
+            int artistMaxFontPx = Math.max(30, (int) Math.floor(availScreenPx / 0.68f));
+            String artistScroll = marqueeText(font, artistRaw, artistMaxFontPx, timeMs, 1);
+            drawScaledText(font, poses, buffers, artistScroll, textX, 36, 0.68f, MUTED, fullBright);
 
             String posBadge = totalTracks > 0 ? ("#" + currentTrackNum + " / " + totalTracks) : "#1";
             drawScaledText(font, poses, buffers, posBadge, 6, 82, 0.68f, BRASS, fullBright);
@@ -308,8 +313,8 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         String separator = "   •   ";
         String loop = text + separator + text;
         int cycleChars = text.length() + separator.length();
-        // ~1.8с пауза в начале, затем шаг ~180мс на символ (~5.5 симв/с)
-        int pauseSteps = 10;
+        // ~2.5с пауза на первом символе (начало строки всегда видно полностью), затем ~180мс на символ
+        int pauseSteps = 14;
         long totalSteps = cycleChars + pauseSteps;
         long step = ((timeMs / 180L) + seed * 3L) % totalSteps;
         int charOffset = step < pauseSteps ? 0 : (int) (step - pauseSteps);

@@ -21,21 +21,21 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class DiscRecorderMenu extends AbstractContainerMenu {
-    public static final int GUI_WIDTH = 208;
-    public static final int GUI_HEIGHT = 182;
+    public static final int GUI_WIDTH = 210;
+    public static final int GUI_HEIGHT = 194;
     public static final int DISC_SLOT = 0;
     public static final int PAPER_SLOT = 1;
     public static final int INV_START = 2;
-    public static final int INV_X = 23;
-    public static final int INV_Y = 100;
-    public static final int HOTBAR_Y = 158;
+    public static final int INV_X = 24;
+    public static final int INV_Y = 108;
+    public static final int HOTBAR_Y = 166;
 
     private final Container recorderSlots = new SimpleContainer(2);
 
     public DiscRecorderMenu(int syncId, Inventory playerInv) {
         super(CustomDiscsMod.DISC_RECORDER_MENU, syncId);
 
-        addSlot(new Slot(recorderSlots, DISC_SLOT, 9, 20) {
+        addSlot(new Slot(recorderSlots, DISC_SLOT, 10, 20) {
             @Override
             public boolean mayPlace(ItemStack stack) {
                 return stack.is(CustomDiscsMod.BLANK_DISC) || stack.is(CustomDiscsMod.RECORDED_DISC)
@@ -46,7 +46,7 @@ public class DiscRecorderMenu extends AbstractContainerMenu {
             public int getMaxStackSize() { return 1; }
         });
 
-        addSlot(new Slot(recorderSlots, PAPER_SLOT, 9, 42) {
+        addSlot(new Slot(recorderSlots, PAPER_SLOT, 10, 42) {
             @Override
             public boolean mayPlace(ItemStack stack) {
                 return stack.is(Items.PAPER);

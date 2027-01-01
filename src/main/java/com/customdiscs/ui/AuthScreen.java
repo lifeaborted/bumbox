@@ -56,6 +56,8 @@ public class AuthScreen extends Screen {
     private Button vkHostApplyBtn;
     private Button yandexApplyBtn;
     private Button openCaptchaBtn;
+    private Button closeCaptchaBtn;
+    private boolean captchaPopupOpen;
 
     private VkAuthClient.LoginSession loginSession;
     private VkStep vkStep = VkStep.IDLE;
@@ -74,8 +76,8 @@ public class AuthScreen extends Screen {
 
     @Override
     protected void init() {
-        int left = width / 2 - 186;
         int colW = 246;
+        int left = width / 2 - colW / 2;
         int vkY = 24;
 
         // --- VK Android (2274003): телефон/email + (пароль + 2FA) ИЛИ беспарольный Push в VK ---
@@ -205,13 +207,20 @@ public class AuthScreen extends Screen {
             statusText = "Профиль SoundCloud удалён";
         }).bounds(left + 205, scY + 9, 41, 18).build());
 
-        // Кнопка открытия капчи в браузере (под превью справа, видна только при капче)
-        int qrX = left + colW + 14;
-        int qrY = 38;
+        // Кнопка открытия/закрытия всплывающей капчи (появляется только при активной капче)
+        int popX = width / 2 - (QR_SIZE + 16) / 2;
+        int popY = Math.max(24, height / 2 - (QR_SIZE + 52) / 2);
         openCaptchaBtn = addRenderableWidget(Button.builder(Component.literal("Открыть капчу"), btn -> {
             if (!captchaRedirectUri.isEmpty()) Util.getPlatform().openUri(captchaRedirectUri);
-        }).bounds(qrX - 4, qrY + QR_SIZE + 22, QR_SIZE + 8, 18).build());
-        openCaptchaBtn.visible = !captchaRedirectUri.isEmpty();
+        }).bounds(popX + 4, popY + QR_SIZE + 26, QR_SIZE + 8, 18).build());
+        openCaptchaBtn.visible = captchaPopupOpen && !captchaRedirectUri.isEmpty();
+
+        closeCaptchaBtn = addRenderableWidget(Button.builder(Component.literal("×"), btn -> {
+            captchaPopupOpen = false;
+            openCaptchaBtn.visible = false;
+            closeCaptchaBtn.visible = false;
+        }).bounds(popX + QR_SIZE + 1, popY + 3, 12, 12).build());
+        closeCaptchaBtn.visible = captchaPopupOpen;
 
         addRenderableWidget(Button.builder(Component.literal("Готово"), btn -> onClose())
             .bounds(width / 2 - 50, height - 24, 100, 18).build());
@@ -221,7 +230,9 @@ public class AuthScreen extends Screen {
         loginSession = null;
         vkStep = VkStep.IDLE;
         captchaRedirectUri = "";
+        captchaPopupOpen = false;
         if (openCaptchaBtn != null) openCaptchaBtn.visible = false;
+        if (closeCaptchaBtn != null) closeCaptchaBtn.visible = false;
         if (vkLoginBtn != null) {
             vkLoginBtn.active = true;
             vkLoginBtn.setMessage(Component.literal("Войти"));
@@ -371,7 +382,9 @@ public class AuthScreen extends Screen {
                     setFocused(vkCodeBox);
                     vkLoginBtn.setMessage(Component.literal("Отпр."));
                     captchaRedirectUri = cap.redirectUri();
+                    captchaPopupOpen = true;
                     openCaptchaBtn.visible = !captchaRedirectUri.isEmpty();
+                    if (closeCaptchaBtn != null) closeCaptchaBtn.visible = true;
                     previewLabel = "Капча VK";
                     previewCaption = "Введите текст с фото";
                     statusText = "VK запросил капчу — введите её в поле кода и нажмите «Отпр.»";
@@ -586,30 +599,29 @@ public class AuthScreen extends Screen {
     @Override
     public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.renderBackground(g, mouseX, mouseY, partialTick);
-        int panelW = 388;
+        int panelW = 268;
         int panelH = Math.min(height - 12, 242);
         int px = width / 2 - panelW / 2;
         int py = 4;
         ModUiTheme.drawPanel(g, px, py, panelW, panelH);
-        ModUiTheme.drawHeaderAccent(g, px + 6, py + 6, 10, ModUiTheme.ACCENT);
+        ModUiTheme.drawHeaderAccent(g, px + 6, py + 6, 10, ModUiTheme.PEACH);
     }
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
 
-        int left = width / 2 - 186;
-        int qrX = left + 260;
-        int qrY = 38;
+        int colW = 246;
+        int left = width / 2 - colW / 2;
 
-        g.drawCenteredString(font, title, width / 2, 8, ModUiTheme.TEXT);
+        g.drawCenteredString(font, title, width / 2, 8, ModUiTheme.PEACH);
 
         String vkState;
         int vkColor;
         if (tokens.hasVk()) {
             if (tokens.isVkExpired() && !tokens.canRefreshVk()) {
                 vkState = "токен истёк";
-                vkColor = ModUiTheme.WARN;
+                vkColor = ModUiTheme.LIVE;
             } else {
                 String suffix;
                 if (tokens.canRefreshVk()) {
@@ -621,7 +633,7 @@ public class AuthScreen extends Screen {
                     suffix = "";
                 }
                 vkState = "ID " + (tokens.vkUserId().isEmpty() ? "?" : tokens.vkUserId()) + suffix;
-                vkColor = ModUiTheme.ACCENT;
+                vkColor = ModUiTheme.MINT;
             }
         } else {
             vkState = "не выполнен";
@@ -633,32 +645,48 @@ public class AuthScreen extends Screen {
             ? (tokens.yandexUserId().isEmpty() ? "подключён" : "UID " + tokens.yandexUserId())
             : "не выполнен";
         g.drawString(font, "Яндекс Музыка (" + yaState + ")", left, 102,
-            tokens.hasYandex() ? ModUiTheme.ACCENT : ModUiTheme.MUTED, false);
+            tokens.hasYandex() ? ModUiTheme.MINT : ModUiTheme.MUTED, false);
 
         String ytState = tokens.hasYoutubeCookies() ? "cookies заданы" : "гость (VisionOS)";
         g.drawString(font, "YouTube (" + ytState + ")", left, 158,
-            tokens.hasYoutubeCookies() ? ModUiTheme.ACCENT : ModUiTheme.MUTED, false);
+            tokens.hasYoutubeCookies() ? ModUiTheme.MINT : ModUiTheme.MUTED, false);
 
         String scState = tokens.hasSoundcloudProfile() ? tokens.soundcloudProfile() : "не задан";
         g.drawString(font, "SoundCloud (" + scState + ")", left, 192,
-            tokens.hasSoundcloudProfile() ? ModUiTheme.ACCENT : ModUiTheme.MUTED, false);
+            tokens.hasSoundcloudProfile() ? ModUiTheme.MINT : ModUiTheme.MUTED, false);
 
-        // Панель капчи справа в едином стиле
-        ModUiTheme.drawWell(g, qrX - 4, qrY - 4, QR_SIZE + 8, QR_SIZE + 24);
-        if (previewTextureId != null) {
-            g.blit(previewTextureId, qrX, qrY, QR_SIZE, QR_SIZE, 0, 0, QR_SIZE, QR_SIZE, QR_SIZE, QR_SIZE);
-        } else {
-            g.drawCenteredString(font, previewLabel, qrX + QR_SIZE / 2, qrY + QR_SIZE / 2 - 4, ModUiTheme.MUTED);
-        }
-        if (!previewCaption.isEmpty()) {
-            String clippedCap = font.width(previewCaption) > QR_SIZE + 2
-                ? font.plainSubstrByWidth(previewCaption, QR_SIZE - 4) + "…" : previewCaption;
-            g.drawCenteredString(font, clippedCap, qrX + QR_SIZE / 2, qrY + QR_SIZE + 6, ModUiTheme.BRASS);
+        // Всплывающий блок капчи/QR — появляется ТОЛЬКО при активной капче
+        if (captchaPopupOpen) {
+            int popW = QR_SIZE + 16;
+            int popH = QR_SIZE + 50;
+            int popX = width / 2 - popW / 2;
+            int popY = Math.max(24, height / 2 - (QR_SIZE + 52) / 2);
+            ModUiTheme.drawPanel(g, popX, popY, popW, popH);
+            g.drawString(font, previewLabel, popX + 6, popY + 5, ModUiTheme.PEACH, false);
+            int imgX = popX + 8;
+            int imgY = popY + 18;
+            ModUiTheme.drawWell(g, imgX - 1, imgY - 1, QR_SIZE + 2, QR_SIZE + 2);
+            if (previewTextureId != null) {
+                g.blit(previewTextureId, imgX, imgY, QR_SIZE, QR_SIZE, 0, 0, QR_SIZE, QR_SIZE, QR_SIZE, QR_SIZE);
+            } else {
+                g.drawCenteredString(font, "Загрузка…", imgX + QR_SIZE / 2, imgY + QR_SIZE / 2 - 4, ModUiTheme.MUTED);
+            }
+            if (!previewCaption.isEmpty()) {
+                String clippedCap = font.width(previewCaption) > QR_SIZE + 4
+                    ? font.plainSubstrByWidth(previewCaption, QR_SIZE - 4) + "…" : previewCaption;
+                g.drawCenteredString(font, clippedCap, popX + popW / 2, imgY + QR_SIZE + 2, ModUiTheme.PEACH_DIM);
+            }
+            if (openCaptchaBtn != null && openCaptchaBtn.visible) {
+                openCaptchaBtn.render(g, mouseX, mouseY, partialTick);
+            }
+            if (closeCaptchaBtn != null && closeCaptchaBtn.visible) {
+                closeCaptchaBtn.render(g, mouseX, mouseY, partialTick);
+            }
         }
 
         String clipped = font.width(statusText) > width - 20
             ? font.plainSubstrByWidth(statusText, width - 28) + "…" : statusText;
-        g.drawCenteredString(font, clipped, width / 2, height - 36, ModUiTheme.BRASS);
+        g.drawCenteredString(font, clipped, width / 2, height - 36, ModUiTheme.PEACH);
     }
 
     @Override

@@ -30,11 +30,12 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
     private static final int MAX_PLAYLIST_IMPORT = 20;
 
     private EditBox urlBox;
+    private Button accHeaderBtn;
     private Button overwriteButton;
     private Button appendButton;
     private Button printCoverButton;
     private Button clearButton;
-    private volatile String statusText = "Вставьте пластинку и ссылку (трек или плейлист)";
+    private volatile String statusText = "Вставьте диск и URL";
     private volatile float progress = 0f;
     private volatile boolean busy = false;
 
@@ -49,6 +50,10 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
         super.init();
         int x = leftPos, y = topPos;
 
+        accHeaderBtn = addRenderableWidget(Button.builder(
+            Component.literal("Акк."), b -> minecraft.setScreen(new AuthScreen(this)))
+            .bounds(x + imageWidth - 34, y + 2, 28, 13).build());
+
         urlBox = new EditBox(font, x + 34, y + 20, 166, 16, Component.literal("URL"));
         boolean bukkit = BukkitDeviceUi.active(menu);
         urlBox.setMaxLength(bukkit ? 1024 : 512);
@@ -59,30 +64,27 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
         overwriteButton = Button.builder(
                 Component.translatable("gui.customdiscs.recorder.overwrite"),
                 btn -> startRecording(false))
-            .bounds(x + 34, y + 40, 82, 18).build();
+            .bounds(x + 34, y + 40, 80, 17).build();
         addRenderableWidget(overwriteButton);
 
         appendButton = Button.builder(
                 Component.translatable("gui.customdiscs.recorder.append"),
                 btn -> startRecording(true))
-            .bounds(x + 118, y + 40, 82, 18).build();
+            .bounds(x + 118, y + 40, 82, 17).build();
         addRenderableWidget(appendButton);
 
+        // Кнопки «Печать обложки» и «Очистить» с отступом 4px — без обрезки и наложения
         printCoverButton = Button.builder(
                 Component.translatable("gui.customdiscs.recorder.print_cover"),
                 btn -> printCover())
-            .bounds(x + 34, y + 60, 88, 18).build();
+            .bounds(x + 34, y + 61, 100, 17).build();
         addRenderableWidget(printCoverButton);
 
         clearButton = Button.builder(
                 Component.translatable("gui.customdiscs.recorder.clear"),
                 btn -> clearDisc())
-            .bounds(x + 124, y + 60, 48, 18).build();
+            .bounds(x + 138, y + 61, 62, 17).build();
         addRenderableWidget(clearButton);
-
-        addRenderableWidget(Button.builder(Component.literal("Акк."),
-                btn -> minecraft.setScreen(new AuthScreen(this)))
-            .bounds(x + 174, y + 60, 26, 18).build());
     }
 
     private void printCover() {
@@ -257,9 +259,9 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
     @Override
     protected void renderBg(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
         ModUiTheme.drawPanel(g, leftPos, topPos, imageWidth, imageHeight);
-        ModUiTheme.drawHeaderAccent(g, leftPos + 6, topPos + 5, 9, ModUiTheme.ACCENT);
-        ModUiTheme.drawWell(g, leftPos + 6, topPos + 16, imageWidth - 12, 81);
-        ModUiTheme.drawBar(g, leftPos + 8, topPos + 81, 192, 5, progress);
+        ModUiTheme.drawHeaderAccent(g, leftPos + 6, topPos + 4, 9, ModUiTheme.ACCENT);
+        ModUiTheme.drawWell(g, leftPos + 6, topPos + 16, imageWidth - 12, 86);
+        ModUiTheme.drawBar(g, leftPos + 10, topPos + 82, imageWidth - 20, 5, progress);
 
         // Все слоты (диск, бумага, инвентарь, хотбар) в едином утопленном стиле с чёткими границами
         for (Slot slot : menu.slots) {
@@ -287,12 +289,12 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
         super.render(g, mouseX, mouseY, partialTick);
         renderTooltip(g, mouseX, mouseY);
 
-        if (mouseX >= leftPos + 8 && mouseX <= leftPos + 200 && mouseY >= topPos + 87 && mouseY <= topPos + 98) {
-            if (font.width(statusText) > 192) {
+        if (mouseX >= leftPos + 10 && mouseX <= leftPos + imageWidth - 10 && mouseY >= topPos + 88 && mouseY <= topPos + 100) {
+            if (font.width(statusText) > imageWidth - 20) {
                 g.renderTooltip(font, font.split(Component.literal(statusText), 240), mouseX, mouseY);
             }
         } else if (!menu.hasPaper()
-            && mouseX >= leftPos + 8 && mouseX <= leftPos + 26
+            && mouseX >= leftPos + 9 && mouseX <= leftPos + 27
             && mouseY >= topPos + 41 && mouseY <= topPos + 59) {
             g.renderTooltip(font, Component.translatable("gui.customdiscs.recorder.paper_slot"), mouseX, mouseY);
         }
@@ -300,18 +302,19 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
 
     @Override
     protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
-        g.drawString(font, title, 12, 6, ModUiTheme.TEXT, false);
+        g.drawString(font, title, 12, 4, ModUiTheme.PEACH, false);
         int trackCount = menu.discTrackCount();
         if (trackCount > 1) {
             String badge = trackCount + "/" + CustomDiscsMod.MAX_DISC_PLAYLIST_SIZE;
-            g.drawString(font, badge, imageWidth - 8 - font.width(badge), 6, ModUiTheme.BRASS, false);
+            g.drawString(font, badge, imageWidth - 38 - font.width(badge), 4, ModUiTheme.BRASS, false);
         }
         int color = statusText.startsWith("Ошибка") ? ModUiTheme.LIVE
             : statusText.startsWith("Готово") ? ModUiTheme.ACCENT : ModUiTheme.MUTED;
-        String clipped = font.width(statusText) > 192
-            ? font.plainSubstrByWidth(statusText, 184) + "…"
+        int maxW = imageWidth - 20;
+        String clipped = font.width(statusText) > maxW
+            ? font.plainSubstrByWidth(statusText, Math.max(0, maxW - font.width("…"))) + "…"
             : statusText;
-        g.drawString(font, clipped, 8, 88, color, false);
+        g.drawString(font, clipped, 10, 90, color, false);
     }
 
     @Override

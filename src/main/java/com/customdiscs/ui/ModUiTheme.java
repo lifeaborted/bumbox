@@ -3,37 +3,44 @@ package com.customdiscs.ui;
 import net.minecraft.client.gui.GuiGraphics;
 
 /**
- * Единая тема «Ванилла+ Dark» для всех окон мода (станок, бумбокс, станция,
- * аккаунты) и HUD: тёмный матовый графит с классическими фасками Minecraft,
- * утопленными слотами и чистыми акцентами (бирюза + латунь).
+ * Единая тема «Vesper» для всех окон мода (станок, бумбокс, станция,
+ * аккаунты) и 3D-экрана: глубокий угольный фон (#101010 / #161616 / #1C1C1C),
+ * мягкий персиковый акцент (#FFC799) и мятно-бирюзовый (#99FFE4).
  */
 public final class ModUiTheme {
-    public static final int BORDER_OUTER = 0xFF090A0D;
-    public static final int PANEL_BG = 0xFF1F2127;
-    public static final int BEVEL_LIGHT = 0xFF363A45;
-    public static final int BEVEL_DARK = 0xFF111216;
+    public static final int BORDER_OUTER = 0xFF101010;
+    public static final int PANEL_BG = 0xFF161616;
+    public static final int PANEL_ALT = 0xFF1C1C1C;
+    public static final int BEVEL_LIGHT = 0xFF333333;
+    public static final int BEVEL_DARK = 0xFF0A0A0A;
 
-    public static final int WELL_BG = 0xFF15171C;
-    public static final int WELL_DARK = 0xFF0C0D10;
-    public static final int WELL_LIGHT = 0xFF2D313B;
+    public static final int WELL_BG = 0xFF1C1C1C;
+    public static final int WELL_DARK = 0xFF101010;
+    public static final int WELL_LIGHT = 0xFF2B2B2B;
 
-    public static final int SLOT_BG = 0xFF16181E;
-    public static final int SLOT_DARK = 0xFF0B0C0F;
-    public static final int SLOT_LIGHT = 0xFF353944;
+    public static final int SLOT_BG = 0xFF1C1C1C;
+    public static final int SLOT_DARK = 0xFF101010;
+    public static final int SLOT_LIGHT = 0xFF2B2B2B;
 
-    public static final int ROW_EVEN = 0xFF171A20;
-    public static final int ROW_ODD = 0xFF1B1E26;
-    public static final int ROW_ACTIVE = 0xFF1E3A3D;
+    public static final int ROW_EVEN = 0xFF191919;
+    public static final int ROW_ODD = 0xFF1C1C1C;
+    public static final int ROW_ACTIVE = 0xFF232323;
+    public static final int ROW_HOVER = 0xFF282828;
 
-    public static final int TEXT = 0xFFECEEF2;
-    public static final int MUTED = 0xFF98A0AE;
-    public static final int DIM = 0xFF636A78;
-    public static final int ACCENT = 0xFF45D4C6;
-    public static final int ACCENT_DIM = 0xFF235C5D;
-    public static final int BRASS = 0xFFE0B45C;
-    public static final int WARN = 0xFFE4A15C;
-    public static final int LIVE = 0xFFE84A5F;
-    public static final int TRACK_BG = 0xFF0F1116;
+    public static final int TEXT = 0xFFFFFFFF;
+    public static final int MUTED = 0xFFA0A0A0;
+    public static final int DIM = 0xFF7E7E7E;
+    public static final int PEACH = 0xFFFFC799;
+    public static final int PEACH_HOVER = 0xFFFFCFA8;
+    public static final int PEACH_DIM = 0xFFE6B99D;
+    public static final int MINT = 0xFF99FFE4;
+    public static final int MINT_DIM = 0xFF90B99F;
+    public static final int ACCENT = 0xFFFFC799;
+    public static final int ACCENT_DIM = 0xFF5A4535;
+    public static final int BRASS = 0xFF99FFE4;
+    public static final int WARN = 0xFFE6B99D;
+    public static final int LIVE = 0xFFFF8080;
+    public static final int TRACK_BG = 0xFF1C1C1C;
 
     private ModUiTheme() {}
 
