@@ -50,8 +50,10 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
         int x = leftPos, y = topPos;
 
         urlBox = new EditBox(font, x + 34, y + 20, 166, 16, Component.literal("URL"));
-        urlBox.setMaxLength(512);
-        urlBox.setHint(Component.literal("Ссылка на трек или плейлист"));
+        boolean bukkit = BukkitDeviceUi.active(menu);
+        urlBox.setMaxLength(bukkit ? 1024 : 512);
+        urlBox.setHint(Component.literal(bukkit ? "Путь к MP3, AAC или M4A" : "Ссылка на трек или плейлист"));
+        if (bukkit) statusText = "Вставьте пластинку и укажите путь к аудиофайлу";
         addRenderableWidget(urlBox);
 
         overwriteButton = Button.builder(
@@ -78,7 +80,7 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
             .bounds(x + 124, y + 60, 48, 18).build();
         addRenderableWidget(clearButton);
 
-        addRenderableWidget(Button.builder(Component.literal("Акк."),
+        if (!bukkit) addRenderableWidget(Button.builder(Component.literal("Акк."),
                 btn -> minecraft.setScreen(new AuthScreen(this)))
             .bounds(x + 174, y + 60, 26, 18).build());
     }
@@ -93,6 +95,7 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
             statusText = "Положите бумагу в нижний слот";
             return;
         }
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.COVER)) return;
         ClientPlayNetworking.send(new DiscNetworking.PrintCoverC2S());
         statusText = "Обложка напечатана";
     }
@@ -106,6 +109,7 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
             urlBox.setValue(url);
             minecraft.keyboardHandler.setClipboard(url);
         }
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.CLEAR)) return;
         ClientPlayNetworking.send(new DiscNetworking.ClearDiscC2S());
         statusText = "Ссылка извлечена, пластинка очищена";
         progress = 0f;
@@ -125,6 +129,15 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
             : CustomDiscsMod.MAX_DISC_PLAYLIST_SIZE;
         if (appendMode && room <= 0) {
             statusText = "Пластинка заполнена (макс. " + CustomDiscsMod.MAX_DISC_PLAYLIST_SIZE + ")";
+            return;
+        }
+
+        if (BukkitDeviceUi.active(menu)) {
+            if (BukkitDeviceUi.state(menu).contains("customdiscs:panel_most")
+                && com.customdiscs.audio.BukkitRecordingClient.prepare(url, text -> statusText = text) != 0) {
+                BukkitDeviceUi.send(menu, appendMode ? BukkitDeviceUi.APPEND : BukkitDeviceUi.RECORD);
+                statusText = "Подготовка аудиофайла…";
+            }
             return;
         }
 
@@ -248,6 +261,11 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        BukkitDeviceUi.sync(menu);
+        if (BukkitDeviceUi.active(menu)) {
+            busy = com.customdiscs.audio.BukkitRecordingClient.busy();
+            if (!busy && statusText.equals("Отправка записи на сервер…")) statusText = "Проверь пластинку в слоте";
+        }
         if (clearButton != null) {
             clearButton.active = !busy && menu.recordedDiscData() != null;
         }

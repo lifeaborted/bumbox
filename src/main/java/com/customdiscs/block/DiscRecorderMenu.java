@@ -1,6 +1,7 @@
 // src/main/java/com/customdiscs/block/DiscRecorderMenu.java
 package com.customdiscs.block;
 
+import com.customdiscs.item.BukkitMedia;
 import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.item.CoverPrint;
@@ -37,7 +38,9 @@ public class DiscRecorderMenu extends AbstractContainerMenu {
         addSlot(new Slot(recorderSlots, DISC_SLOT, 9, 20) {
             @Override
             public boolean mayPlace(ItemStack stack) {
-                return stack.is(CustomDiscsMod.BLANK_DISC) || stack.is(CustomDiscsMod.RECORDED_DISC);
+                return stack.is(CustomDiscsMod.BLANK_DISC) || stack.is(CustomDiscsMod.RECORDED_DISC)
+                    || BukkitMedia.isKind(stack, "BLANK")
+                    || BukkitMedia.isKind(stack, "DISC");
             }
             @Override
             public int getMaxStackSize() { return 1; }
@@ -73,7 +76,7 @@ public class DiscRecorderMenu extends AbstractContainerMenu {
     }
 
     public int discTrackCount() {
-        return RecordedDiscItem.getTracks(recorderSlots.getItem(DISC_SLOT)).size();
+        return com.customdiscs.menu.BoomboxMenu.tracksOf(recorderSlots.getItem(DISC_SLOT)).size();
     }
 
     public boolean writeTrackToSlot(DiscTrackData data) {
@@ -101,7 +104,10 @@ public class DiscRecorderMenu extends AbstractContainerMenu {
 
     public DiscTrackData recordedDiscData() {
         ItemStack stack = recorderSlots.getItem(DISC_SLOT);
-        if (!stack.is(CustomDiscsMod.RECORDED_DISC)) return null;
+        if (!stack.is(CustomDiscsMod.RECORDED_DISC)) {
+            var tracks = BukkitMedia.tracks(stack);
+            return tracks.isEmpty() ? null : tracks.getFirst();
+        }
         return stack.get(CustomDiscsMod.DISC_TRACK_DATA);
     }
 

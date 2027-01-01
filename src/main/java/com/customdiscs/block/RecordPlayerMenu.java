@@ -1,5 +1,6 @@
 package com.customdiscs.block;
 
+import com.customdiscs.item.BukkitMedia;
 import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.menu.BoomboxMenu;
@@ -67,7 +68,7 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
         addSlot(new Slot(container, ANTENNA_SLOT, ANTENNA_X, ANTENNA_Y) {
             @Override
             public boolean mayPlace(ItemStack stack) {
-                return stack.is(CustomDiscsMod.RADIO_ANTENNA);
+                return stack.is(CustomDiscsMod.RADIO_ANTENNA) || BukkitMedia.isKind(stack, "ANTENNA");
             }
 
             @Override
@@ -98,7 +99,7 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
 
     public boolean hasAntenna() {
         ItemStack stack = container.getItem(ANTENNA_SLOT);
-        return !stack.isEmpty() && stack.is(CustomDiscsMod.RADIO_ANTENNA);
+        return stack.is(CustomDiscsMod.RADIO_ANTENNA) || BukkitMedia.isKind(stack, "ANTENNA");
     }
 
     public List<DiscTrackData> playlist() {

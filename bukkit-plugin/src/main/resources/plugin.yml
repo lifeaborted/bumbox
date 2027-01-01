@@ -1,0 +1,5 @@
+name: CustomDiscs
+version: '${version}'
+main: com.customdiscs.bukkit.CustomDiscsPlugin
+api-version: '1.21'
+description: Proximity radio for Custom Discs clients.

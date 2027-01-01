@@ -61,6 +61,8 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     private Button presetButton;
     private Button resetButton;
     private Button netModeButton;
+    private net.minecraft.client.gui.components.EditBox antennaFile;
+    private Button airButton;
     private Button netVkBtn;
     private Button netYaBtn;
     private Button netYtBtn;
@@ -98,11 +100,11 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
                 Component.translatable("gui.customdiscs.boombox.next"), b -> onNext()
             ).bounds(x + 284, y + 13, 20, 18).build());
         stopButton = addRenderableWidget(Button.builder(
-                Component.translatable("gui.customdiscs.boombox.stop"), b -> ClientBoomboxController.stopActive()
+                Component.translatable("gui.customdiscs.boombox.stop"), b -> { if (!BukkitDeviceUi.send(menu, BukkitDeviceUi.STOP)) ClientBoomboxController.stopActive(); }
             ).bounds(x + 306, y + 13, 42, 18).build());
         repeatButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.repeat.off"),
-                b -> ClientBoomboxController.toggleRepeat()
+                b -> { if (!BukkitDeviceUi.send(menu, BukkitDeviceUi.REPEAT)) ClientBoomboxController.toggleRepeat(); }
             ).bounds(x + 286, y + 32, 62, 13).build());
         eqButton = addRenderableWidget(Button.builder(
                 Component.translatable("gui.customdiscs.boombox.eq.off"),
@@ -134,6 +136,10 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             .bounds(x + 106, y + 65, 36, 16).build());
         netScBtn = addRenderableWidget(Button.builder(Component.literal("SC"), b -> loadNetFavorites("soundcloud"))
             .bounds(x + 146, y + 65, 36, 16).build());
+        if (BukkitDeviceUi.active(menu)) {
+            antennaFile = addRenderableWidget(BukkitDeviceUi.antennaInput(font, x + 14, y + 65, 212));
+            airButton = addRenderableWidget(BukkitDeviceUi.antennaButton(menu, antennaFile, x + 230, y + 65, 58));
+        }
         syncTabVisibility();
         updateButtons();
     }
@@ -143,10 +149,13 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         if (eqButton != null) eqButton.visible = !showNet;
         if (presetButton != null) presetButton.visible = !showNet;
         if (resetButton != null) resetButton.visible = !showNet;
-        if (netVkBtn != null) netVkBtn.visible = showNet;
-        if (netYaBtn != null) netYaBtn.visible = showNet;
-        if (netYtBtn != null) netYtBtn.visible = showNet;
-        if (netScBtn != null) netScBtn.visible = showNet;
+        boolean serviceButtons = showNet && !BukkitDeviceUi.active(menu);
+        if (antennaFile != null) antennaFile.visible = showNet;
+        if (airButton != null) airButton.visible = showNet;
+        if (netVkBtn != null) netVkBtn.visible = serviceButtons;
+        if (netYaBtn != null) netYaBtn.visible = serviceButtons;
+        if (netYtBtn != null) netYtBtn.visible = serviceButtons;
+        if (netScBtn != null) netScBtn.visible = serviceButtons;
         if (netModeButton != null) {
             netModeButton.setMessage(Component.literal(showNet ? "EQ" : "Сеть"));
             netModeButton.active = menu.hasAntenna();
@@ -173,11 +182,13 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     private boolean isOnlinePlayingOnBoombox() {
+        if (BukkitDeviceUi.active(menu)) return false;
         DiscTrackData cur = ClientBoomboxController.currentTrack();
         return cur != null && cur.sha256().startsWith("stream:");
     }
 
     private void onPrev() {
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PREV)) return;
         if (isOnlinePlayingOnBoombox() && menu.hasAntenna() && !boomboxFavorites.isEmpty()) {
             int cur = boomboxFavIndex < 0 ? 0 : boomboxFavIndex;
             streamFavoriteOnBoombox((cur - 1 + boomboxFavorites.size()) % boomboxFavorites.size());
@@ -187,6 +198,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     private void onNext() {
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.NEXT)) return;
         if (isOnlinePlayingOnBoombox() && menu.hasAntenna() && !boomboxFavorites.isEmpty()) {
             int cur = boomboxFavIndex < 0 ? 0 : boomboxFavIndex;
             streamFavoriteOnBoombox((cur + 1) % boomboxFavorites.size());
@@ -196,6 +208,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     private void onPlay() {
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PLAY)) return;
         List<DiscTrackData> playlist = menu.playlist();
         if (!playlist.isEmpty()) {
             RecordPlayerScreen.stopStationStream();
@@ -206,6 +219,11 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     private void refreshState() {
+        BukkitDeviceUi.sync(menu);
+        if (BukkitDeviceUi.active(menu)) {
+            updateButtons();
+            return;
+        }
         List<DiscTrackData> current = menu.playlist();
         if (!slotInitialized) {
             lastSlotPlaylist = current;
@@ -248,9 +266,21 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         boolean multi = (playlist.size() > 1 && isCurrent)
             || (isOnlinePlayingOnBoombox() && menu.hasAntenna() && boomboxFavorites.size() > 1);
 
+        boolean bukkit = BukkitDeviceUi.active(menu);
+        var state = BukkitDeviceUi.state(menu);
+        if (bukkit) {
+            playing = state.getBoolean("customdiscs:playing");
+            paused = state.getBoolean("customdiscs:paused");
+            isCurrent = playing || paused;
+            pending = false;
+            multi = playlist.size() > 1;
+            activeOnline = null;
+        }
+        if (airButton != null) airButton.active = menu.hasAntenna()
+            && !com.customdiscs.audio.BukkitRecordingClient.busy();
         prevButton.active = multi;
         nextButton.active = multi;
-        playButton.active = (hasDisc || activeOnline != null) && !pending;
+        playButton.active = (hasDisc || activeOnline != null || state.getBoolean("customdiscs:broadcast")) && !pending;
         if (pending) {
             playButton.setMessage(Component.translatable("gui.customdiscs.boombox.loading"));
         } else if (playing) {
@@ -261,7 +291,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             playButton.setMessage(Component.translatable("gui.customdiscs.boombox.play"));
         }
         stopButton.active = isCurrent;
-        repeatButton.setMessage(Component.translatable(ClientBoomboxController.repeat()
+        repeatButton.setMessage(Component.translatable((bukkit ? state.getBoolean("customdiscs:repeat") : ClientBoomboxController.repeat())
             ? "gui.customdiscs.boombox.repeat.on" : "gui.customdiscs.boombox.repeat.off"));
         eqButton.setMessage(Component.translatable(eq.enabled()
             ? "gui.customdiscs.boombox.eq.on" : "gui.customdiscs.boombox.eq.off"));
@@ -352,6 +382,15 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             : (isCurrent && ClientBoomboxController.currentTrack() != null
                 ? ClientBoomboxController.currentTrack()
                 : playlist.get(0));
+        boolean bukkit = BukkitDeviceUi.active(menu);
+        var state = BukkitDeviceUi.state(menu);
+        int bukkitIndex = state.getInt("customdiscs:track_index");
+        if (bukkit && playlist.isEmpty()) data = null;
+        if (bukkit && bukkitIndex >= 0 && bukkitIndex < playlist.size()) data = playlist.get(bukkitIndex);
+        if (state.getBoolean("customdiscs:broadcast")) {
+            var air = com.customdiscs.item.BukkitMedia.tracks(state);
+            if (!air.isEmpty()) data = air.getFirst();
+        }
         graphics.drawString(font, clip(title.getString(), 140), 14, 4, COLOR_TEXT, false);
         if (menu.hasAntenna()) {
             String badge = "✦ Антенна";
@@ -372,7 +411,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
                 textX, 29, COLOR_MUTED, false);
             String meta = trackMeta(data);
             if (playlist.size() > 1) {
-                int idx = isCurrent ? (ClientBoomboxController.currentIndex() + 1) : 1;
+                int idx = bukkit ? bukkitIndex + 1 : isCurrent ? (ClientBoomboxController.currentIndex() + 1) : 1;
                 meta = meta + " • " + idx + "/" + playlist.size();
             }
             graphics.drawString(font, clip(meta, 156), textX, 39, COLOR_MUTED, false);
@@ -385,10 +424,10 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         } else if (isCurrent && ClientBoomboxController.hasPending()) {
             status = Component.translatable("gui.customdiscs.boombox.status.loading").getString();
             statusColor = COLOR_WARN;
-        } else if (isCurrent && ClientBoomboxController.isPaused(data)) {
+        } else if ((bukkit ? state.getBoolean("customdiscs:paused") : isCurrent && ClientBoomboxController.isPaused(data))) {
             status = Component.translatable("gui.customdiscs.boombox.status.paused").getString();
             statusColor = COLOR_WARN;
-        } else if (isCurrent && ClientBoomboxController.isPlaying(data)) {
+        } else if ((bukkit ? state.getBoolean("customdiscs:playing") : isCurrent && ClientBoomboxController.isPlaying(data))) {
             status = Component.translatable("gui.customdiscs.boombox.status.playing").getString();
             statusColor = COLOR_ACCENT;
         }
@@ -398,6 +437,11 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
                 "gui.customdiscs.boombox.volume", Math.round(ClientBoomboxController.volume() * 100.0f)
             ).getString(), 204, 37, COLOR_MUTED, false);
         if (networkTab) {
+            if (bukkit) {
+                graphics.drawString(font, "Эфир слышен в радиусе 16 блоков.", NET_LIST_X + 4,
+                    NET_LIST_Y + 26, COLOR_MUTED, false);
+                return;
+            }
             graphics.drawString(font, clip(boomboxNetStatus, 102), 186, 69, COLOR_MUTED, false);
             if (boomboxFavorites.isEmpty()) {
                 graphics.drawString(font, clip("Нажмите VK / Янд / YT / SC для загрузки избранного", NET_LIST_W - 16),
@@ -508,7 +552,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         if (button == 0) {
             double rx = mouseX - leftPos;
             double ry = mouseY - topPos;
-            if (networkTab && menu.hasAntenna()) {
+            if (networkTab && menu.hasAntenna() && !BukkitDeviceUi.active(menu)) {
                 if (boomboxFavorites.size() > NET_VISIBLE_ROWS
                     && rx >= NET_SCROLL_X - 2 && rx <= NET_SCROLL_X + NET_SCROLL_W + 2
                     && ry >= NET_LIST_Y && ry <= NET_LIST_Y + NET_LIST_H) {

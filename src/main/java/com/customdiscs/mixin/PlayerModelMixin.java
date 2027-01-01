@@ -1,6 +1,6 @@
 package com.customdiscs.mixin;
 
-import com.customdiscs.CustomDiscsMod;
+import com.customdiscs.item.BukkitCreativeItems;
 import net.minecraft.client.model.PlayerModel;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.util.Mth;
@@ -19,10 +19,10 @@ abstract class PlayerModelMixin {
                                               float age, float headYaw, float headPitch, CallbackInfo ci) {
         if (!(entity instanceof Player player) || player.isSpectator()) return;
         PlayerModel<?> model = (PlayerModel<?>) (Object) this;
-        if (player.getMainHandItem().is(CustomDiscsMod.BOOMBOX)) {
+        if (BukkitCreativeItems.isBoombox(player.getMainHandItem())) {
             customdiscs$extendArm(model, player.getMainArm());
         }
-        if (player.getOffhandItem().is(CustomDiscsMod.BOOMBOX)) {
+        if (BukkitCreativeItems.isBoombox(player.getOffhandItem())) {
             customdiscs$extendArm(model, player.getMainArm().getOpposite());
         }
     }

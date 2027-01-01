@@ -29,6 +29,10 @@ public abstract class AbstractContainerScreenMixin {
 
     @Inject(method = "slotClicked", at = @At("HEAD"), cancellable = true)
     private void customdiscs$extractAlbumDisc(Slot slot, int slotId, int button, ClickType clickType, CallbackInfo ci) {
+        if (com.customdiscs.ui.BukkitDeviceUi.click(menu, slotId, button, clickType)) {
+            ci.cancel();
+            return;
+        }
         if (slot == null || slot.hasItem()) return;
         if (slotId < 0 || slotId >= this.menu.slots.size()) return;
         if (clickType != ClickType.PICKUP || button != 0) return;

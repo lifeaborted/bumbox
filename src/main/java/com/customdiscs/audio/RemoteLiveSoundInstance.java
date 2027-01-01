@@ -28,6 +28,7 @@ public final class RemoteLiveSoundInstance extends AbstractSoundInstance impleme
 
     private final RemoteLiveAudioSource source;
     private final int radius;
+    private final boolean serverDisc;
     private volatile BoomboxAudioStream decoded;
     private volatile boolean paused;
     private volatile boolean stopped;
@@ -35,15 +36,16 @@ public final class RemoteLiveSoundInstance extends AbstractSoundInstance impleme
 
     public RemoteLiveSoundInstance(RemoteLiveAudioSource source,
                                    double x, double y, double z,
-                                   float volume, boolean paused, int radius) {
+                                   float volume, boolean paused, int radius, boolean serverDisc) {
         super(STREAM_ID, SoundSource.RECORDS, SoundInstance.createUnseededRandom());
         this.source = source;
         this.radius = radius;
+        this.serverDisc = serverDisc;
         this.x = x;
         this.y = y;
         this.z = z;
         this.targetVolume = Math.max(0.0f, Math.min(1.0f, volume));
-        this.volume = this.targetVolume;
+        this.volume = listenerVolume();
         this.paused = paused;
         this.pitch = 1.0f;
         this.looping = false;
@@ -65,7 +67,7 @@ public final class RemoteLiveSoundInstance extends AbstractSoundInstance impleme
         this.y = y;
         this.z = z;
         this.targetVolume = Math.max(0.0f, Math.min(1.0f, volume));
-        this.volume = this.targetVolume;
+        this.volume = listenerVolume();
         this.paused = paused;
         BoomboxAudioStream stream = decoded;
         if (stream != null) {
@@ -90,12 +92,16 @@ public final class RemoteLiveSoundInstance extends AbstractSoundInstance impleme
             markStopped();
             return;
         }
-        this.volume = targetVolume;
+        this.volume = listenerVolume();
         BoomboxAudioStream stream = decoded;
         if (stream != null) {
             stream.setSpatial(true, this.x, this.y, this.z);
             stream.setPaused(paused);
         }
+    }
+
+    private float listenerVolume() {
+        return targetVolume * (serverDisc ? ClientBoomboxController.volume() : 1f);
     }
 
     @Override
@@ -118,7 +124,9 @@ public final class RemoteLiveSoundInstance extends AbstractSoundInstance impleme
                                                          boolean repeatInstantly) {
         return CompletableFuture.supplyAsync(() -> {
             source.awaitInitialBuffer(2500L);
-            BoomboxAudioStream stream = new BoomboxAudioStream(source, EqualizerState::defaults, null, radius);
+            BoomboxAudioStream stream = new BoomboxAudioStream(source,
+                serverDisc && radius == 16 ? ClientBoomboxController::equalizer : EqualizerState::defaults,
+                null, radius);
             stream.setSpatial(true, this.x, this.y, this.z);
             stream.setPaused(paused);
             this.decoded = stream;

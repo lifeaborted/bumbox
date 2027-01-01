@@ -1,5 +1,6 @@
 package com.customdiscs.menu;
 
+import com.customdiscs.item.BukkitMedia;
 import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.block.BoomboxBlockEntity;
 import com.customdiscs.data.DiscTrackData;
@@ -107,7 +108,7 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         addSlot(new Slot(container, ANTENNA_SLOT, ANTENNA_X, ANTENNA_Y) {
             @Override
             public boolean mayPlace(ItemStack stack) {
-                return stack.is(CustomDiscsMod.RADIO_ANTENNA);
+                return stack.is(CustomDiscsMod.RADIO_ANTENNA) || BukkitMedia.isKind(stack, "ANTENNA");
             }
 
             @Override
@@ -135,7 +136,7 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         if (stack.is(CustomDiscsMod.ALBUM_COVER)) {
             return AlbumCoverItem.hasDiscs(stack);
         }
-        return false;
+        return !BukkitMedia.tracks(stack).isEmpty();
     }
 
     public static List<DiscTrackData> tracksOf(ItemStack stack) {
@@ -146,7 +147,7 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         if (stack.is(CustomDiscsMod.ALBUM_COVER)) {
             return AlbumCoverItem.getAllTracks(stack);
         }
-        return List.of();
+        return BukkitMedia.tracks(stack);
     }
 
     public static ItemStack recordedDisc(DiscTrackData data) {
@@ -163,7 +164,7 @@ public final class BoomboxMenu extends AbstractContainerMenu {
 
     public boolean hasAntenna() {
         ItemStack ant = container.getItem(ANTENNA_SLOT);
-        return !ant.isEmpty() && ant.is(CustomDiscsMod.RADIO_ANTENNA);
+        return ant.is(CustomDiscsMod.RADIO_ANTENNA) || BukkitMedia.isKind(ant, "ANTENNA");
     }
 
     /** Все треки текущей пластинки или альбома в слоте (пустой список — слот пуст). */
