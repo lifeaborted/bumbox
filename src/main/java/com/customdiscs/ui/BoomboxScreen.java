@@ -597,9 +597,19 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         boomboxFavIndex = index;
         boomboxNetStatus = "Буферизация: " + track.title();
 
+        boolean bukkit = BukkitDeviceUi.active(menu);
+        var state = bukkit ? BukkitDeviceUi.state(menu) : null;
+        String resolvedId = (bukkit && state != null && state.contains("customdiscs:device"))
+            ? state.getString("customdiscs:device") : menu.boomboxId();
+        net.minecraft.world.phys.Vec3 bukkitPos = (bukkit && state != null && state.contains("customdiscs:station_x"))
+            ? new net.minecraft.world.phys.Vec3(
+                state.getInt("customdiscs:station_x") + 0.5,
+                state.getInt("customdiscs:station_y") + 0.35,
+                state.getInt("customdiscs:station_z") + 0.5)
+            : null;
         OnlineStreamEngine.playAsync(track, nextTrack, ready -> {
             RecordPlayerScreen.stopStationStream();
-            ClientBoomboxController.startOnlineStream(ready.data(), ready.stream(), menu.boomboxId());
+            ClientBoomboxController.startOnlineStream(ready.data(), ready.stream(), resolvedId, bukkit, bukkitPos);
             boomboxNetStatus = "Играет: " + ready.data().title();
         }, errMsg -> boomboxNetStatus = "Ошибка: " + errMsg);
     }

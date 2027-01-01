@@ -56,6 +56,8 @@ public final class ClientBoomboxController {
         final List<DiscTrackData> playlist;
         final int currentIndex;
         String boomboxId;
+        final boolean bukkit;
+        final Vec3 bukkitWorldPos;
         boolean paused;
         int inventoryGraceTicks = INVENTORY_GRACE_TICKS;
         int activeGraceTicks = 20;
@@ -63,11 +65,19 @@ public final class ClientBoomboxController {
 
         Session(DiscTrackData data, BoomboxSoundInstance sound,
                 List<DiscTrackData> playlist, int currentIndex, String boomboxId) {
+            this(data, sound, playlist, currentIndex, boomboxId, false, null);
+        }
+
+        Session(DiscTrackData data, BoomboxSoundInstance sound,
+                List<DiscTrackData> playlist, int currentIndex, String boomboxId,
+                boolean bukkit, Vec3 bukkitWorldPos) {
             this.data = data;
             this.sound = sound;
             this.playlist = playlist;
             this.currentIndex = currentIndex;
             this.boomboxId = boomboxId == null ? "" : boomboxId;
+            this.bukkit = bukkit;
+            this.bukkitWorldPos = bukkitWorldPos;
         }
     }
 
@@ -350,11 +360,21 @@ public final class ClientBoomboxController {
     }
 
     public static void startOnlineStream(DiscTrackData data, StreamingAudioStream stream, String boomboxId) {
+        startOnlineStream(data, stream, boomboxId, false, null);
+    }
+
+    public static void startOnlineStream(DiscTrackData data, StreamingAudioStream stream, String boomboxId,
+                                         boolean bukkit, Vec3 bukkitWorldPos) {
         initialize();
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || data == null || stream == null) return;
         stopActive();
-        BoomboxLocation loc = findBoomboxLocation(mc, mc.player, boomboxId, List.of(data));
+        BoomboxLocation loc;
+        if (bukkit && bukkitWorldPos != null) {
+            loc = BoomboxLocation.at(bukkitWorldPos.x, bukkitWorldPos.y, bukkitWorldPos.z, boomboxId == null ? "" : boomboxId);
+        } else {
+            loc = findBoomboxLocation(mc, mc.player, boomboxId, List.of(data));
+        }
         boolean dropped = loc.found() && loc.world();
         double sx = dropped ? loc.x() : mc.player.getX();
         double sy = dropped ? loc.y() : (mc.player.getY() + 1.0);
@@ -372,7 +392,7 @@ public final class ClientBoomboxController {
         }
         sound.setBoomboxVolume(volume);
         String resolvedId = (boomboxId != null && !boomboxId.isEmpty()) ? boomboxId : loc.foundId();
-        session = new Session(data, sound, List.of(data), 0, resolvedId);
+        session = new Session(data, sound, List.of(data), 0, resolvedId, bukkit, bukkitWorldPos);
         mc.getSoundManager().play(sound);
         RadioHud.startBoombox(data, sound, 0L);
     }
@@ -419,7 +439,18 @@ public final class ClientBoomboxController {
         }
 
         if (session != null) {
-            BoomboxLocation loc = findBoomboxLocation(mc, mc.player, session.boomboxId, session.playlist);
+            BoomboxLocation loc;
+            if (session.bukkit && session.bukkitWorldPos != null) {
+                double distSq = mc.player.distanceToSqr(session.bukkitWorldPos);
+                loc = distSq <= WORLD_SEARCH_RADIUS * WORLD_SEARCH_RADIUS
+                    ? BoomboxLocation.at(session.bukkitWorldPos.x, session.bukkitWorldPos.y, session.bukkitWorldPos.z, session.boomboxId)
+                    : BoomboxLocation.MISSING;
+            } else {
+                loc = findBoomboxLocation(mc, mc.player, session.boomboxId, session.playlist);
+                if (!loc.found() && session.bukkit && mc.screen instanceof com.customdiscs.ui.BoomboxScreen) {
+                    loc = BoomboxLocation.personal(session.boomboxId);
+                }
+            }
             if (loc.found() && session.boomboxId.isEmpty() && !loc.foundId().isEmpty()) {
                 session.boomboxId = loc.foundId();
             }

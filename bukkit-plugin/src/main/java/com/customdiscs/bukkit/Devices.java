@@ -405,7 +405,7 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
             data.set(key("panel_most"), PersistentDataType.LONG, menu.token.getMostSignificantBits());
             data.set(key("panel_least"), PersistentDataType.LONG, menu.token.getLeastSignificantBits());
             writeState(state.data, data, menu.device.id);
-            if (menu.device.kind == Kind.PLAYER && menu.device.position != null) {
+            if ((menu.device.kind == Kind.PLAYER || menu.device.kind == Kind.BOOMBOX) && menu.device.position != null) {
                 data.set(key("station_x"), PersistentDataType.INTEGER, menu.device.position.getBlockX());
                 data.set(key("station_y"), PersistentDataType.INTEGER, menu.device.position.getBlockY());
                 data.set(key("station_z"), PersistentDataType.INTEGER, menu.device.position.getBlockZ());
