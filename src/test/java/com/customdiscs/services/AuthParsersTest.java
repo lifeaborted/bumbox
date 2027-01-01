@@ -1,7 +1,16 @@
 package com.customdiscs.services;
 
+import com.customdiscs.audio.MpegTsAndFmp4Demuxer;
+import com.customdiscs.data.FavoritesCache;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -293,5 +302,95 @@ class AuthParsersTest {
         assertTrue(YouTubeExtractor.looksLikeFilePath("C:\\Users\\test\\cookies.txt"));
         assertFalse(YouTubeExtractor.looksLikeFilePath("SAPISID=abc; SID=def"));
         assertFalse(YouTubeExtractor.generateSapisidHash(header, "https://www.youtube.com").isEmpty());
+    }
+
+    @Test
+    void ranksSoundCloudTranscodingsCorrectly() {
+        String json = """
+            [
+              { "url": "https://api-v2.soundcloud.com/enc-cbc", "preset": "aac_160k", "snipped": false,
+                "format": { "protocol": "cbc-encrypted-hls", "mime_type": "audio/mp4; codecs=\\"mp4a.40.2\\"" } },
+              { "url": "https://api-v2.soundcloud.com/enc-ctr", "preset": "aac_96k", "snipped": false,
+                "format": { "protocol": "ctr-encrypted-hls", "mime_type": "audio/mp4; codecs=\\"mp4a.40.2\\"" } },
+              { "url": "https://api-v2.soundcloud.com/opus-ogg", "preset": "opus_0_0", "snipped": false,
+                "format": { "protocol": "hls", "mime_type": "audio/ogg; codecs=\\"opus\\"" } },
+              { "url": "https://api-v2.soundcloud.com/opus-mp4", "preset": "opus_160k", "snipped": false,
+                "format": { "protocol": "hls", "mime_type": "audio/mp4; codecs=\\"opus\\"" } },
+              { "url": "https://api-v2.soundcloud.com/preview-prog", "preset": "mp3_1_0", "snipped": true,
+                "format": { "protocol": "progressive", "mime_type": "audio/mpeg" } },
+              { "url": "https://api-v2.soundcloud.com/abr", "preset": "abr_sq", "snipped": false,
+                "format": { "protocol": "hls", "mime_type": "audio/mpegurl" } },
+              { "url": "https://api-v2.soundcloud.com/hls-mp3", "preset": "mp3_1_0", "snipped": false,
+                "format": { "protocol": "hls", "mime_type": "audio/mpeg" } },
+              { "url": "https://api-v2.soundcloud.com/hls-aac96", "preset": "aac_96k", "snipped": false,
+                "format": { "protocol": "hls", "mime_type": "audio/mp4; codecs=\\"mp4a.40.2\\"" } },
+              { "url": "https://api-v2.soundcloud.com/hls-aac160", "preset": "aac_160k", "snipped": false,
+                "format": { "protocol": "hls", "mime_type": "audio/mp4; codecs=\\"mp4a.40.2\\"" } },
+              { "url": "https://api-v2.soundcloud.com/full-prog", "preset": "mp3_1_0", "snipped": false,
+                "format": { "protocol": "progressive", "mime_type": "audio/mpeg" } }
+            ]
+            """;
+        var arr = com.google.gson.JsonParser.parseString(json).getAsJsonArray();
+        var ranked = TrackProviders.rankSoundCloudTranscodings(arr);
+
+        assertEquals(6, ranked.size());
+        assertEquals("https://api-v2.soundcloud.com/full-prog", ranked.get(0).url());
+        assertEquals("https://api-v2.soundcloud.com/hls-aac160", ranked.get(1).url());
+        assertEquals("https://api-v2.soundcloud.com/hls-aac96", ranked.get(2).url());
+        assertEquals("https://api-v2.soundcloud.com/hls-mp3", ranked.get(3).url());
+        assertEquals("https://api-v2.soundcloud.com/abr", ranked.get(4).url());
+        assertEquals("https://api-v2.soundcloud.com/preview-prog", ranked.get(5).url());
+    }
+
+    @Test
+    void roundTripsFavoritesCache(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("customdiscs/favorites_cache.json");
+        var track = new TrackProviders.FavoriteTrack(
+            "vk", "https://vk.com/audio1_2", "Artist", "Title", 185, 0x2787F5, "https://example.com/a.jpg"
+        );
+        FavoritesCache.saveAll(file, Map.of("VK", new FavoritesCache.Entry(List.of(track), 123456789L)));
+
+        var loaded = FavoritesCache.loadAll(file);
+        assertTrue(loaded.containsKey("vk"));
+        assertEquals(123456789L, loaded.get("vk").updatedAtMs());
+        assertEquals(1, loaded.get("vk").tracks().size());
+        assertEquals(track, loaded.get("vk").tracks().get(0));
+    }
+
+    @Test
+    void fmp4DemuxerReportsDrmAndOpusDistinctly() throws Exception {
+        byte[] encaFmp4 = buildMinimalFmp4WithCodec("enca");
+        IOException drmErr = assertThrows(IOException.class, () -> MpegTsAndFmp4Demuxer.demuxFmp4ToAdts(encaFmp4));
+        assertTrue(drmErr.getMessage().contains("DRM"), "Expected DRM message, got: " + drmErr.getMessage());
+
+        byte[] opusFmp4 = buildMinimalFmp4WithCodec("Opus");
+        IOException opusErr = assertThrows(IOException.class, () -> MpegTsAndFmp4Demuxer.demuxFmp4ToAdts(opusFmp4));
+        assertTrue(opusErr.getMessage().contains("Opus"), "Expected Opus message, got: " + opusErr.getMessage());
+    }
+
+    private static byte[] buildMinimalFmp4WithCodec(String codecBox) throws IOException {
+        byte[] sampleEntry = mp4Box(codecBox, new byte[28]);
+        ByteArrayOutputStream stsdPayload = new ByteArrayOutputStream();
+        stsdPayload.write(new byte[8]); // version/flags (4) + entry_count (4)
+        stsdPayload.write(sampleEntry);
+        byte[] stsd = mp4Box("stsd", stsdPayload.toByteArray());
+        byte[] stbl = mp4Box("stbl", stsd);
+        byte[] minf = mp4Box("minf", stbl);
+        byte[] mdia = mp4Box("mdia", minf);
+        byte[] trak = mp4Box("trak", mdia);
+        byte[] moov = mp4Box("moov", trak);
+        byte[] ftyp = mp4Box("ftyp", "isom\0\0\0\0".getBytes(StandardCharsets.ISO_8859_1));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(ftyp);
+        out.write(moov);
+        return out.toByteArray();
+    }
+
+    private static byte[] mp4Box(String type, byte[] payload) {
+        ByteBuffer buf = ByteBuffer.allocate(8 + payload.length).order(ByteOrder.BIG_ENDIAN);
+        buf.putInt(8 + payload.length);
+        buf.put(type.getBytes(StandardCharsets.ISO_8859_1));
+        buf.put(payload);
+        return buf.array();
     }
 }

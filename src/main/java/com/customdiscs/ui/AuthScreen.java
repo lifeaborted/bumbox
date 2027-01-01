@@ -1,6 +1,7 @@
 // src/main/java/com/customdiscs/ui/AuthScreen.java
 package com.customdiscs.ui;
 
+import com.customdiscs.data.FavoritesCache;
 import com.customdiscs.data.TokenStore;
 import com.customdiscs.services.VkAuthClient;
 import com.customdiscs.services.VkDeviceProfile;
@@ -588,7 +589,23 @@ public class AuthScreen extends Screen {
     }
 
     private void saveTokens(TokenStore updated) {
+        TokenStore prev = this.tokens;
         this.tokens = updated;
+        if (prev != null) {
+            if (!java.util.Objects.equals(prev.vkToken(), updated.vkToken())
+                || !java.util.Objects.equals(prev.vkUserId(), updated.vkUserId())) {
+                FavoritesCache.clear("vk");
+            }
+            if (!java.util.Objects.equals(prev.yandexToken(), updated.yandexToken())) {
+                FavoritesCache.clear("yandex");
+            }
+            if (!java.util.Objects.equals(prev.youtubeCookies(), updated.youtubeCookies())) {
+                FavoritesCache.clear("youtube");
+            }
+            if (!java.util.Objects.equals(prev.soundcloudProfile(), updated.soundcloudProfile())) {
+                FavoritesCache.clear("soundcloud");
+            }
+        }
         try {
             updated.save();
         } catch (Exception e) {

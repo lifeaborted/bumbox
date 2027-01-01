@@ -80,25 +80,37 @@ public final class TrackProviders {
         return openSpoolingStream(desc.streamUrl(), desc.headers());
     }
 
+    public static final int DEFAULT_FAVORITES_LIMIT = 2000;
+
     /** Выгружает список избранных треков пользователя из VK, Яндекс Музыки, YouTube или SoundCloud. */
     public static List<FavoriteTrack> fetchFavorites(String service, TokenStore tokens, int limit) throws Exception {
-        int cap = Math.max(1, Math.min(200, limit));
+        return fetchFavorites(service, tokens, limit, null);
+    }
+
+    /** Выгружает все страницы избранного (до limit, макс. 5000) с коллбэком промежуточного прогресса. */
+    public static List<FavoriteTrack> fetchFavorites(
+        String service, TokenStore tokens, int limit,
+        java.util.function.Consumer<List<FavoriteTrack>> onProgress
+    ) throws Exception {
+        int cap = Math.max(1, Math.min(5000, limit <= 0 ? DEFAULT_FAVORITES_LIMIT : limit));
         if ("vk".equalsIgnoreCase(service)) {
-            return fetchVkFavorites(tokens, cap);
+            return fetchVkFavorites(tokens, cap, onProgress);
         }
         if ("yandex".equalsIgnoreCase(service)) {
-            return fetchYandexFavorites(tokens, cap);
+            return fetchYandexFavorites(tokens, cap, onProgress);
         }
         if ("youtube".equalsIgnoreCase(service)) {
-            return fetchYouTubeFavorites(tokens, cap);
+            return fetchYouTubeFavorites(tokens, cap, onProgress);
         }
         if ("soundcloud".equalsIgnoreCase(service)) {
-            return fetchSoundCloudFavorites(tokens, cap);
+            return fetchSoundCloudFavorites(tokens, cap, onProgress);
         }
         throw new IllegalArgumentException("Неизвестный сервис избранного: " + service);
     }
 
-    private static List<FavoriteTrack> fetchYouTubeFavorites(TokenStore tokens, int limit) throws Exception {
+    private static List<FavoriteTrack> fetchYouTubeFavorites(
+        TokenStore tokens, int limit, java.util.function.Consumer<List<FavoriteTrack>> onProgress
+    ) throws Exception {
         String cookies = YouTubeExtractor.normalizeCookiesInput(tokens.youtubeCookies());
         if (cookies.isBlank()) {
             throw new IllegalStateException("Для избранного YouTube нужны cookies (кнопка «Акк.» → Web)");
@@ -106,10 +118,10 @@ public final class TrackProviders {
         String sapisidAuth = YouTubeExtractor.generateSapisidHash(cookies, "https://music.youtube.com");
 
         // 1. Основной метод из YouTubeClient.cpp: InnerTube WEB_REMIX browseId="VLLM" (YouTube Music -> Liked Music)
-        List<FavoriteTrack> list = fetchYouTubeMusicBrowse("VLLM", cookies, sapisidAuth, limit);
+        List<FavoriteTrack> list = fetchYouTubeMusicBrowse("VLLM", cookies, sapisidAuth, limit, onProgress);
         // 2. Резерв: общие лайкнутые видео (VLLL / playlist?list=LL), если в YouTube Music пусто
         if (list.isEmpty()) {
-            list = fetchYouTubeMusicBrowse("VLLL", cookies, sapisidAuth, limit);
+            list = fetchYouTubeMusicBrowse("VLLL", cookies, sapisidAuth, limit, onProgress);
         }
         if (list.isEmpty()) {
             Map<String, String> headers = new LinkedHashMap<>();
@@ -126,13 +138,14 @@ public final class TrackProviders {
 
     /** Точный порт YouTubeClient::FetchLikedMusic (POST music.youtube.com/youtubei/v1/browse, WEB_REMIX + SAPISIDHASH). */
     private static List<FavoriteTrack> fetchYouTubeMusicBrowse(
-        String browseId, String cookies, String sapisidAuth, int limit
+        String browseId, String cookies, String sapisidAuth, int limit,
+        java.util.function.Consumer<List<FavoriteTrack>> onProgress
     ) throws IOException {
         List<FavoriteTrack> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         String continuation = "";
 
-        for (int page = 0; page < 5 && result.size() < limit; page++) {
+        for (int page = 0; page < 25 && result.size() < limit; page++) {
             String endpoint = continuation.isEmpty()
                 ? "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
                 : "https://music.youtube.com/youtubei/v1/browse?continuation="
@@ -190,6 +203,9 @@ public final class TrackProviders {
 
                 if (result.isEmpty() && page == 0 && body.contains("\"key\":\"logged_in\",\"value\":\"0\"")) {
                     throw new IOException("Cookies YouTube не авторизованы — войдите через «Акк.» → Web и нажмите «Передать cookies»");
+                }
+                if (result.size() > before && onProgress != null) {
+                    onProgress.accept(List.copyOf(result));
                 }
                 if (result.size() == before || result.size() >= limit) {
                     break;
@@ -460,7 +476,9 @@ public final class TrackProviders {
         return "";
     }
 
-    private static List<FavoriteTrack> fetchSoundCloudFavorites(TokenStore tokens, int limit) throws Exception {
+    private static List<FavoriteTrack> fetchSoundCloudFavorites(
+        TokenStore tokens, int limit, java.util.function.Consumer<List<FavoriteTrack>> onProgress
+    ) throws Exception {
         String profile = tokens.soundcloudProfile().trim();
         if (profile.isEmpty()) {
             throw new IllegalStateException("Укажите ник/ссылку SoundCloud в окне «Акк.»");
@@ -476,84 +494,118 @@ public final class TrackProviders {
             throw new IOException("Профиль SoundCloud не найден");
         }
         long userId = user.get("id").getAsLong();
-        String likesApi = "https://api-v2.soundcloud.com/users/" + userId
-            + "/track_likes?client_id=" + clientId + "&limit=" + limit;
-        JsonObject root = JsonParser.parseString(getString(likesApi, Map.of())).getAsJsonObject();
-        JsonArray coll = root.getAsJsonArray("collection");
-        if (coll == null || coll.isEmpty()) return List.of();
+        String nextUrl = "https://api-v2.soundcloud.com/users/" + userId
+            + "/track_likes?client_id=" + clientId + "&limit=200&linked_partitioning=1";
         List<FavoriteTrack> list = new ArrayList<>();
-        for (JsonElement el : coll) {
-            if (list.size() >= limit) break;
-            if (!el.isJsonObject()) continue;
-            JsonObject item = el.getAsJsonObject();
-            JsonObject track = item.has("track") && item.get("track").isJsonObject()
-                ? item.getAsJsonObject("track") : null;
-            if (track == null) continue;
-            String perm = image(track, "permalink_url");
-            if (perm.isEmpty()) continue;
-            String title = image(track, "title");
-            String artist = image(track, "user", "username");
-            int dur = track.has("duration") ? track.get("duration").getAsInt() / 1000 : 0;
-            String art = image(track, "artwork_url").replace("-large.", "-t500x500.");
-            list.add(new FavoriteTrack("soundcloud", perm, artist, title, dur, 0xFF5500, art));
+        Set<String> seen = new HashSet<>();
+
+        for (int page = 0; page < 25 && nextUrl != null && !nextUrl.isEmpty() && list.size() < limit; page++) {
+            String reqUrl = nextUrl.contains("client_id=")
+                ? nextUrl
+                : nextUrl + (nextUrl.contains("?") ? "&" : "?") + "client_id=" + clientId;
+            JsonObject root = JsonParser.parseString(getString(reqUrl, Map.of())).getAsJsonObject();
+            JsonArray coll = root.getAsJsonArray("collection");
+            if (coll == null || coll.isEmpty()) break;
+            int before = list.size();
+            for (JsonElement el : coll) {
+                if (list.size() >= limit) break;
+                if (!el.isJsonObject()) continue;
+                JsonObject item = el.getAsJsonObject();
+                JsonObject track = item.has("track") && item.get("track").isJsonObject()
+                    ? item.getAsJsonObject("track") : null;
+                if (track == null) continue;
+                String perm = image(track, "permalink_url");
+                if (perm.isEmpty() || !seen.add(perm)) continue;
+                String title = image(track, "title");
+                String artist = image(track, "user", "username");
+                int dur = track.has("duration") ? track.get("duration").getAsInt() / 1000 : 0;
+                String art = image(track, "artwork_url").replace("-large.", "-t500x500.");
+                list.add(new FavoriteTrack("soundcloud", perm, artist, title, dur, 0xFF5500, art));
+            }
+            if (list.size() > before && onProgress != null) {
+                onProgress.accept(List.copyOf(list));
+            }
+            JsonElement nextEl = root.get("next_href");
+            nextUrl = (nextEl != null && nextEl.isJsonPrimitive()) ? nextEl.getAsString().trim() : "";
         }
         return list;
     }
 
-    private static List<FavoriteTrack> fetchVkFavorites(TokenStore tokens, int limit) throws Exception {
+    private static List<FavoriteTrack> fetchVkFavorites(
+        TokenStore tokens, int limit, java.util.function.Consumer<List<FavoriteTrack>> onProgress
+    ) throws Exception {
         if (!tokens.hasVk()) throw new IllegalStateException("Нужна авторизация в VK");
         TokenStore active = tokens;
         if (active.isVkExpired() && active.canRefreshVk()) {
             active = tryRefreshAndSaveVk(active);
         }
-        List<Map.Entry<String, String>> params = new ArrayList<>();
-        params.add(Map.entry("count", String.valueOf(limit)));
-        params.add(Map.entry("offset", "0"));
-        params.add(Map.entry("access_token", active.vkToken()));
-        params.add(Map.entry("v", VkDeviceProfile.API_VERSION_AUDIO));
-        params.add(Map.entry("lang", "ru"));
-
-        JsonObject root = vkSignedPost("audio.get", params, active.vkSecret());
-        if (root.has("error")) {
-            int code = root.getAsJsonObject("error").get("error_code").getAsInt();
-            if ((code == 5 || code == 15 || code == 27) && active.canRefreshVk()) {
-                active = tryRefreshAndSaveVk(active);
-                final String refreshed = active.vkToken();
-                params.replaceAll(e -> e.getKey().equals("access_token")
-                    ? Map.entry("access_token", refreshed) : e);
-                root = vkSignedPost("audio.get", params, active.vkSecret());
-            }
-        }
-        if (root.has("error")) {
-            JsonObject err = root.getAsJsonObject("error");
-            throw new IOException("VK API ошибка " + err.get("error_code").getAsInt()
-                + ": " + err.get("error_msg").getAsString());
-        }
-        JsonObject resp = root.getAsJsonObject("response");
-        JsonArray items = resp != null ? resp.getAsJsonArray("items") : null;
-        if (items == null || items.isEmpty()) return List.of();
         List<FavoriteTrack> list = new ArrayList<>();
-        for (JsonElement el : items) {
-            if (list.size() >= limit) break;
-            JsonObject item = el.getAsJsonObject();
-            String oid = item.get("owner_id").getAsString();
-            String aid = item.get("id").getAsString();
-            String key = image(item, "access_key");
-            String fullId = key.isEmpty() ? (oid + "_" + aid) : (oid + "_" + aid + "_" + key);
-            list.add(new FavoriteTrack(
-                "vk",
-                "https://vk.com/audio" + fullId,
-                image(item, "artist"),
-                image(item, "title"),
-                item.has("duration") ? item.get("duration").getAsInt() : 0,
-                0x2787F5,
-                pickVkArtwork(item)
-            ));
+        Set<String> seen = new HashSet<>();
+        int offset = 0;
+
+        while (list.size() < limit) {
+            int pageCount = Math.min(200, limit - list.size());
+            List<Map.Entry<String, String>> params = new ArrayList<>();
+            params.add(Map.entry("count", String.valueOf(pageCount)));
+            params.add(Map.entry("offset", String.valueOf(offset)));
+            params.add(Map.entry("access_token", active.vkToken()));
+            params.add(Map.entry("v", VkDeviceProfile.API_VERSION_AUDIO));
+            params.add(Map.entry("lang", "ru"));
+
+            JsonObject root = vkSignedPost("audio.get", params, active.vkSecret());
+            if (root.has("error")) {
+                int code = root.getAsJsonObject("error").get("error_code").getAsInt();
+                if (code == 6) {
+                    Thread.sleep(450L);
+                    root = vkSignedPost("audio.get", params, active.vkSecret());
+                } else if ((code == 5 || code == 15 || code == 27) && active.canRefreshVk()) {
+                    active = tryRefreshAndSaveVk(active);
+                    final String refreshed = active.vkToken();
+                    params.replaceAll(e -> e.getKey().equals("access_token")
+                        ? Map.entry("access_token", refreshed) : e);
+                    root = vkSignedPost("audio.get", params, active.vkSecret());
+                }
+            }
+            if (root.has("error")) {
+                JsonObject err = root.getAsJsonObject("error");
+                throw new IOException("VK API ошибка " + err.get("error_code").getAsInt()
+                    + ": " + err.get("error_msg").getAsString());
+            }
+            JsonObject resp = root.getAsJsonObject("response");
+            JsonArray items = resp != null ? resp.getAsJsonArray("items") : null;
+            if (items == null || items.isEmpty()) break;
+            int before = list.size();
+            for (JsonElement el : items) {
+                if (list.size() >= limit) break;
+                JsonObject item = el.getAsJsonObject();
+                String oid = item.get("owner_id").getAsString();
+                String aid = item.get("id").getAsString();
+                String key = image(item, "access_key");
+                String fullId = key.isEmpty() ? (oid + "_" + aid) : (oid + "_" + aid + "_" + key);
+                if (!seen.add(fullId)) continue;
+                list.add(new FavoriteTrack(
+                    "vk",
+                    "https://vk.com/audio" + fullId,
+                    image(item, "artist"),
+                    image(item, "title"),
+                    item.has("duration") ? item.get("duration").getAsInt() : 0,
+                    0x2787F5,
+                    pickVkArtwork(item)
+                ));
+            }
+            if (list.size() > before && onProgress != null) {
+                onProgress.accept(List.copyOf(list));
+            }
+            if (items.size() < pageCount || list.size() >= limit) break;
+            offset += items.size();
+            Thread.sleep(120L);
         }
         return list;
     }
 
-    private static List<FavoriteTrack> fetchYandexFavorites(TokenStore tokens, int limit) throws Exception {
+    private static List<FavoriteTrack> fetchYandexFavorites(
+        TokenStore tokens, int limit, java.util.function.Consumer<List<FavoriteTrack>> onProgress
+    ) throws Exception {
         if (!tokens.hasYandex()) throw new IllegalStateException("Нужна авторизация в Яндекс Музыке");
         Map<String, String> auth = Map.of(
             "Authorization", "OAuth " + tokens.yandexToken(),
@@ -581,45 +633,52 @@ public final class TrackProviders {
         }
         if (ids.isEmpty()) return List.of();
 
-        HttpRequest req = HttpRequest.newBuilder(URI.create("https://api.music.yandex.net/tracks"))
-            .timeout(Duration.ofSeconds(15))
-            .header("Authorization", "OAuth " + tokens.yandexToken())
-            .header("User-Agent", YandexAuthHelper.USER_AGENT)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .POST(HttpRequest.BodyPublishers.ofString("track-ids=" + String.join(",", ids)))
-            .build();
-        HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-            throw new IOException("Яндекс HTTP " + resp.statusCode());
-        }
-        JsonArray metaArr = JsonParser.parseString(resp.body()).getAsJsonObject().getAsJsonArray("result");
-        if (metaArr == null) return List.of();
         List<FavoriteTrack> list = new ArrayList<>();
-        for (JsonElement el : metaArr) {
-            JsonObject obj = el.getAsJsonObject();
-            String id = obj.has("id") ? obj.get("id").getAsString() : "";
-            if (id.isEmpty()) continue;
-            String title = image(obj, "title");
-            StringBuilder artistSb = new StringBuilder();
-            if (obj.has("artists") && obj.get("artists").isJsonArray()) {
-                JsonArray arr = obj.getAsJsonArray("artists");
-                for (int i = 0; i < arr.size(); i++) {
-                    if (i > 0) artistSb.append(", ");
-                    artistSb.append(image(arr.get(i).getAsJsonObject(), "name"));
-                }
+        for (int start = 0; start < ids.size(); start += 200) {
+            List<String> batch = ids.subList(start, Math.min(ids.size(), start + 200));
+            HttpRequest req = HttpRequest.newBuilder(URI.create("https://api.music.yandex.net/tracks"))
+                .timeout(Duration.ofSeconds(15))
+                .header("Authorization", "OAuth " + tokens.yandexToken())
+                .header("User-Agent", YandexAuthHelper.USER_AGENT)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("track-ids=" + String.join(",", batch)))
+                .build();
+            HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                throw new IOException("Яндекс HTTP " + resp.statusCode());
             }
-            int dur = obj.has("durationMs") ? obj.get("durationMs").getAsInt() / 1000 : 0;
-            String coverUri = image(obj, "coverUri");
-            String artwork = coverUri.isEmpty() ? "" : "https://" + coverUri.replace("%%", "600x600");
-            list.add(new FavoriteTrack(
-                "yandex",
-                "https://music.yandex.ru/track/" + id,
-                artistSb.length() > 0 ? artistSb.toString() : "Yandex",
-                title,
-                dur,
-                0xFFCC00,
-                artwork
-            ));
+            JsonArray metaArr = JsonParser.parseString(resp.body()).getAsJsonObject().getAsJsonArray("result");
+            if (metaArr == null) continue;
+            int before = list.size();
+            for (JsonElement el : metaArr) {
+                JsonObject obj = el.getAsJsonObject();
+                String id = obj.has("id") ? obj.get("id").getAsString() : "";
+                if (id.isEmpty()) continue;
+                String title = image(obj, "title");
+                StringBuilder artistSb = new StringBuilder();
+                if (obj.has("artists") && obj.get("artists").isJsonArray()) {
+                    JsonArray arr = obj.getAsJsonArray("artists");
+                    for (int i = 0; i < arr.size(); i++) {
+                        if (i > 0) artistSb.append(", ");
+                        artistSb.append(image(arr.get(i).getAsJsonObject(), "name"));
+                    }
+                }
+                int dur = obj.has("durationMs") ? obj.get("durationMs").getAsInt() / 1000 : 0;
+                String coverUri = image(obj, "coverUri");
+                String artwork = coverUri.isEmpty() ? "" : "https://" + coverUri.replace("%%", "600x600");
+                list.add(new FavoriteTrack(
+                    "yandex",
+                    "https://music.yandex.ru/track/" + id,
+                    artistSb.length() > 0 ? artistSb.toString() : "Yandex",
+                    title,
+                    dur,
+                    0xFFCC00,
+                    artwork
+                ));
+            }
+            if (list.size() > before && onProgress != null) {
+                onProgress.accept(List.copyOf(list));
+            }
         }
         return list;
     }
@@ -810,6 +869,44 @@ public final class TrackProviders {
     private static volatile String cachedSoundCloudClientId = "";
     private static volatile long cachedSoundCloudClientIdAtMs = 0L;
 
+    record SoundCloudTranscoding(String url, String protocol, String mimeType,
+                                 String preset, boolean snipped, int score) {}
+
+    static List<SoundCloudTranscoding> rankSoundCloudTranscodings(JsonArray transcodings) {
+        if (transcodings == null || transcodings.isEmpty()) return List.of();
+        List<SoundCloudTranscoding> ranked = new ArrayList<>();
+        for (JsonElement el : transcodings) {
+            if (!el.isJsonObject()) continue;
+            JsonObject t = el.getAsJsonObject();
+            String url = image(t, "url");
+            if (url.isEmpty()) continue;
+            String proto = image(t, "format", "protocol").toLowerCase(Locale.ROOT);
+            String mime = image(t, "format", "mime_type").toLowerCase(Locale.ROOT);
+            String preset = image(t, "preset").toLowerCase(Locale.ROOT);
+            boolean snipped = t.has("snipped") && t.get("snipped").isJsonPrimitive()
+                && t.get("snipped").getAsBoolean();
+
+            if (proto.contains("encrypted")) continue;
+            if (mime.contains("opus") || mime.contains("ogg") || preset.contains("opus")) continue;
+
+            int score = snipped ? -1000 : 0;
+            if ("progressive".equals(proto) && mime.contains("mpeg")) {
+                score += 500;
+            } else if ("hls".equals(proto) && mime.contains("mp4") && (mime.contains("mp4a") || preset.contains("aac"))) {
+                score += 400 + ((preset.contains("160") || preset.contains("hq")) ? 20 : 0);
+            } else if ("hls".equals(proto) && mime.contains("mpeg") && !mime.contains("mpegurl")) {
+                score += 350;
+            } else if (mime.contains("mpegurl") || preset.contains("abr")) {
+                score += 200;
+            } else {
+                score += 100;
+            }
+            ranked.add(new SoundCloudTranscoding(url, proto, mime, preset, snipped, score));
+        }
+        ranked.sort(Comparator.comparingInt(SoundCloudTranscoding::score).reversed());
+        return ranked;
+    }
+
     private static StreamDescriptor resolveSoundCloudDescriptor(String trackUrl) throws Exception {
         String clientId = scrapeSoundCloudClientId();
         String api = "https://api-v2.soundcloud.com/resolve?url="
@@ -820,27 +917,75 @@ public final class TrackProviders {
         String artist = track.getAsJsonObject("user").get("username").getAsString();
         int durationSec = track.get("duration").getAsInt() / 1000;
 
-        String transcodingUrl = null;
-        for (JsonElement el : track.getAsJsonObject("media").getAsJsonArray("transcodings")) {
-            JsonObject t = el.getAsJsonObject();
-            String proto = t.getAsJsonObject("format").get("protocol").getAsString();
-            if ("progressive".equals(proto) || transcodingUrl == null) {
-                transcodingUrl = t.get("url").getAsString();
+        JsonArray transcodings = (track.has("media") && track.get("media").isJsonObject())
+            ? track.getAsJsonObject("media").getAsJsonArray("transcodings") : null;
+        List<SoundCloudTranscoding> ranked = rankSoundCloudTranscodings(transcodings);
+        if (ranked.isEmpty()) {
+            boolean hasEncrypted = false;
+            boolean hasOpus = false;
+            if (transcodings != null) {
+                for (JsonElement el : transcodings) {
+                    if (!el.isJsonObject()) continue;
+                    JsonObject t = el.getAsJsonObject();
+                    String proto = image(t, "format", "protocol").toLowerCase(Locale.ROOT);
+                    String mime = image(t, "format", "mime_type").toLowerCase(Locale.ROOT);
+                    String preset = image(t, "preset").toLowerCase(Locale.ROOT);
+                    if (proto.contains("encrypted")) hasEncrypted = true;
+                    if (mime.contains("opus") || mime.contains("ogg") || preset.contains("opus")) hasOpus = true;
+                }
+            }
+            if (hasEncrypted) {
+                throw new IOException("Трек SoundCloud защищён DRM (SoundCloud Go+) — незашифрованный MP3/AAC поток недоступен");
+            }
+            if (hasOpus) {
+                throw new IOException("Трек SoundCloud доступен только в формате Opus (требуется MP3/AAC)");
+            }
+            throw new IOException("У трека SoundCloud нет доступного аудиопотока");
+        }
+
+        String trackAuth = image(track, "track_authorization");
+        String authSuffix = trackAuth.isEmpty() ? "" : "&track_authorization=" + URLEncoder.encode(trackAuth, StandardCharsets.UTF_8);
+        List<YouTubeExtractor.StreamCandidate> candidates = new ArrayList<>();
+        Exception lastErr = null;
+        int limit = Math.min(4, ranked.size());
+        for (int i = 0; i < limit; i++) {
+            SoundCloudTranscoding t = ranked.get(i);
+            try {
+                String streamJson = getString(t.url() + "?client_id=" + clientId + authSuffix, Map.of());
+                JsonObject sj = JsonParser.parseString(streamJson).getAsJsonObject();
+                String directUrl = sj.has("url") && sj.get("url").isJsonPrimitive() ? sj.get("url").getAsString() : "";
+                if (!directUrl.isBlank()) {
+                    boolean hls = "hls".equals(t.protocol()) || isHlsUrl(directUrl);
+                    candidates.add(new YouTubeExtractor.StreamCandidate(directUrl, hls, Map.of()));
+                }
+            } catch (Exception e) {
+                LOGGER.warn("SoundCloud transcoding {} ({}) failed: {}", t.preset(), t.protocol(), e.getMessage());
+                lastErr = e;
             }
         }
-        if (transcodingUrl == null) throw new IOException("У трека SoundCloud нет доступного потока");
-        String streamJson = getString(transcodingUrl + "?client_id=" + clientId, Map.of());
-        String directUrl = JsonParser.parseString(streamJson).getAsJsonObject().get("url").getAsString();
+        if (candidates.isEmpty()) {
+            if (lastErr != null) throw lastErr;
+            throw new IOException("Не удалось получить ссылку потока SoundCloud");
+        }
+        YouTubeExtractor.StreamCandidate chosen = candidates.get(0);
         return new StreamDescriptor(
             "soundcloud", artist, title, durationSec, 0xFF5500,
             image(track, "artwork_url").replace("-large.", "-t500x500."),
-            directUrl, Map.of(), isHlsUrl(directUrl)
+            chosen.url(), chosen.headers(), chosen.hls(), List.copyOf(candidates)
         );
     }
 
     private static ResolvedTrack resolveSoundCloud(String trackUrl) throws Exception {
         StreamDescriptor d = resolveSoundCloudDescriptor(trackUrl);
-        InputStream audio = d.hls() ? downloadHls(d.streamUrl(), d.headers()) : openStream(d.streamUrl(), d.headers());
+        final Exception[] holder = {null};
+        InputStream audio = tryOpenCandidates(d.candidates(), e -> {
+            LOGGER.warn("SoundCloud candidate failed: {}", e.getMessage());
+            holder[0] = e;
+        });
+        if (audio == null) {
+            if (holder[0] != null) throw holder[0];
+            throw new IOException("Не удалось открыть аудиопоток SoundCloud");
+        }
         return new ResolvedTrack(d.source(), d.artist(), d.title(), d.durationSec(), d.labelColor(), audio, d.artwork());
     }
 
@@ -1154,6 +1299,9 @@ public final class TrackProviders {
                     initMap = downloadBytesLimited(baseUri.resolve(um.group(1)).toString(), headers, 0);
                 }
             } else if (line.startsWith("#EXT-X-KEY:")) {
+                if (line.contains("METHOD=SAMPLE-AES")) {
+                    throw new IOException("HLS-поток защищён DRM (SAMPLE-AES) и не поддерживается");
+                }
                 if (line.contains("METHOD=AES-128")) {
                     Matcher km = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
                     if (km.find()) {
@@ -1197,11 +1345,12 @@ public final class TrackProviders {
                     final HlsSegSpec spec = specs.get(nextSubmitted++);
                     var fut = new java.util.concurrent.CompletableFuture<byte[]>();
                     inFlight.addLast(fut);
-                    Thread.ofVirtual().name("customdiscs-hls-seg").start(() -> {
+                    com.customdiscs.audio.AudioExecutors.IO_EXECUTOR.submit(() -> {
                         if (closed) {
                             fut.cancel(true);
                             return;
                         }
+                        long segStart = com.customdiscs.audio.PerfMonitor.start();
                         try {
                             byte[] seg = downloadBytesLimited(spec.url(), headers, 0);
                             if (spec.aesKey() != null) {
@@ -1221,6 +1370,8 @@ public final class TrackProviders {
                             } else {
                                 elementary = seg;
                             }
+                            com.customdiscs.audio.PerfMonitor.check("hls-segment", segStart, 400.0,
+                                "bytes=" + elementary.length);
                             fut.complete(elementary);
                         } catch (Exception e) {
                             fut.completeExceptionally(e);
@@ -1308,6 +1459,9 @@ public final class TrackProviders {
                     merged.write(initSeg);
                 }
             } else if (line.startsWith("#EXT-X-KEY:")) {
+                if (line.contains("METHOD=SAMPLE-AES")) {
+                    throw new IOException("HLS-поток защищён DRM (SAMPLE-AES) и не поддерживается");
+                }
                 if (line.contains("METHOD=AES-128")) {
                     Matcher km = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
                     if (km.find()) {
@@ -1342,16 +1496,26 @@ public final class TrackProviders {
         String ytAudio = YouTubeExtractor.extractAudioUrlFromMasterManifest(master);
         if (!ytAudio.isEmpty()) return baseUri.resolve(ytAudio).toString();
         String[] lines = master.split("\\r?\\n");
-        boolean expectUrl = false;
+        String bestUrl = null;
+        int bestScore = Integer.MIN_VALUE;
+        String currentInf = null;
         for (String rawLine : lines) {
             String line = rawLine.trim();
             if (line.startsWith("#EXT-X-STREAM-INF:")) {
-                expectUrl = true;
-            } else if (expectUrl && !line.isEmpty() && !line.startsWith("#")) {
-                return baseUri.resolve(line).toString();
+                currentInf = line.toLowerCase(Locale.ROOT);
+            } else if (currentInf != null && !line.isEmpty() && !line.startsWith("#")) {
+                int score = 0;
+                if (currentInf.contains("opus")) score -= 100;
+                if (currentInf.contains("mp4a")) score += 50;
+                if (currentInf.contains("mp3") || currentInf.contains("mp4a.40.34")) score += 40;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestUrl = baseUri.resolve(line).toString();
+                }
+                currentInf = null;
             }
         }
-        return null;
+        return bestUrl;
     }
 
     private static byte[] seqToIv(long seq) {

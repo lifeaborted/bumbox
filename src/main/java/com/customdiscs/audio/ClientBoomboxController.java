@@ -33,6 +33,7 @@ import java.util.List;
  */
 public final class ClientBoomboxController {
     private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
+    private static final java.util.Random RANDOM = new java.util.Random();
     private static final long REVISION_STEP = 1L;
     private static final int INVENTORY_GRACE_TICKS = 40;
     private static final double WORLD_SEARCH_RADIUS = 64.0;
@@ -42,6 +43,7 @@ public final class ClientBoomboxController {
     private static EqualizerState equalizer = EqualizerState.defaults();
     private static float volume = BoomboxSettings.DEFAULT_VOLUME;
     private static boolean repeat;
+    private static boolean shuffle;
     private static boolean dirty;
     private static int idleSaveTicks;
 
@@ -63,6 +65,8 @@ public final class ClientBoomboxController {
         int inventoryGraceTicks = INVENTORY_GRACE_TICKS;
         int activeGraceTicks = 20;
         int loadingGraceTicks = 1200;
+        BoomboxLocation lastWorldLoc = BoomboxLocation.MISSING;
+        int worldScanCooldown = 0;
 
         Session(DiscTrackData data, BoomboxSoundInstance sound,
                 List<DiscTrackData> playlist, int currentIndex, String boomboxId) {
@@ -100,6 +104,7 @@ public final class ClientBoomboxController {
         equalizer = snapshot.equalizer();
         volume = snapshot.volume();
         repeat = snapshot.repeat();
+        shuffle = snapshot.shuffle();
     }
 
     private static Path settingsPath() {
@@ -135,6 +140,22 @@ public final class ClientBoomboxController {
 
     public static void toggleRepeat() {
         setRepeat(!repeat());
+    }
+
+    public static boolean shuffle() {
+        initialize();
+        return shuffle;
+    }
+
+    public static void setShuffle(boolean value) {
+        initialize();
+        if (shuffle == value) return;
+        shuffle = value;
+        markDirty();
+    }
+
+    public static void toggleShuffle() {
+        setShuffle(!shuffle());
     }
 
     public static void setEnabled(boolean enabled) {
@@ -191,7 +212,7 @@ public final class ClientBoomboxController {
     public static void saveNow() {
         if (!initialized || !dirty) return;
         try {
-            BoomboxSettings.save(settingsPath(), equalizer, volume, repeat);
+            BoomboxSettings.save(settingsPath(), equalizer, volume, repeat, shuffle);
             dirty = false;
             idleSaveTicks = 0;
         } catch (IOException ex) {
@@ -291,7 +312,13 @@ public final class ClientBoomboxController {
         if (pl == null || pl.size() <= 1) return;
         int cur = session != null ? session.currentIndex : pending.currentIndex();
         String id = session != null ? session.boomboxId : pending.boomboxId();
-        int next = (cur + 1) % pl.size();
+        int next;
+        if (shuffle && pl.size() > 1) {
+            next = RANDOM.nextInt(pl.size());
+            if (next == cur) next = (next + 1) % pl.size();
+        } else {
+            next = (cur + 1) % pl.size();
+        }
         startIndex(pl, next, id, null);
     }
 
@@ -439,6 +466,7 @@ public final class ClientBoomboxController {
     }
 
     public static void tick() {
+        long tickStart = PerfMonitor.start();
         initialize();
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null) {
@@ -458,7 +486,33 @@ public final class ClientBoomboxController {
                     ? BoomboxLocation.at(session.bukkitWorldPos.x, session.bukkitWorldPos.y, session.bukkitWorldPos.z, session.boomboxId)
                     : BoomboxLocation.MISSING;
             } else {
-                loc = findBoomboxLocation(mc, mc.player, session.boomboxId, session.playlist);
+                ItemStack invMatch = findInInventory(mc.player, session.boomboxId, session.playlist);
+                if (!invMatch.isEmpty()) {
+                    loc = BoomboxLocation.personal(extractBoomboxId(invMatch));
+                    session.lastWorldLoc = BoomboxLocation.MISSING;
+                    session.worldScanCooldown = 0;
+                } else if (session.lastWorldLoc.found() && session.lastWorldLoc.world() && session.worldScanCooldown > 0) {
+                    session.worldScanCooldown--;
+                    BoomboxLocation cached = session.lastWorldLoc;
+                    double dx = cached.x() - mc.player.getX();
+                    double dy = cached.y() - mc.player.getY();
+                    double dz = cached.z() - mc.player.getZ();
+                    boolean inRange = (dx * dx + dy * dy + dz * dz) <= WORLD_SEARCH_RADIUS * WORLD_SEARCH_RADIUS;
+                    if (inRange) {
+                        loc = cached;
+                    } else {
+                        loc = findBoomboxLocation(mc, mc.player, session.boomboxId, session.playlist);
+                        session.lastWorldLoc = loc.world() ? loc : BoomboxLocation.MISSING;
+                        session.worldScanCooldown = 10;
+                    }
+                } else if (session.worldScanCooldown <= 0) {
+                    loc = findBoomboxLocation(mc, mc.player, session.boomboxId, session.playlist);
+                    session.lastWorldLoc = loc.world() ? loc : BoomboxLocation.MISSING;
+                    session.worldScanCooldown = 10;
+                } else {
+                    session.worldScanCooldown--;
+                    loc = BoomboxLocation.MISSING;
+                }
                 if (!loc.found() && session.bukkit && mc.screen instanceof com.customdiscs.ui.BoomboxScreen) {
                     loc = BoomboxLocation.personal(session.boomboxId);
                 }
@@ -478,13 +532,23 @@ public final class ClientBoomboxController {
                     session.activeGraceTicks = 20;
                 } else if (--session.activeGraceTicks <= 0) {
                     List<DiscTrackData> pl = session.playlist;
-                    int nextIdx = session.currentIndex + 1;
+                    int prevIdx = session.currentIndex;
+                    int nextIdx = prevIdx + 1;
                     String id = session.boomboxId;
+                    boolean wasOnline = !pl.isEmpty() && pl.get(0).sha256().startsWith("stream:");
+                    boolean wasBukkit = session.bukkit;
+                    Vec3 wasBukkitPos = session.bukkitWorldPos;
                     RadioHud.stopBoombox();
                     session = null;
 
                     if (loc.found()) {
-                        if (pl.size() > 1 && nextIdx < pl.size()) {
+                        if (wasOnline) {
+                            com.customdiscs.ui.BoomboxScreen.onOnlineTrackFinished(id, wasBukkit, wasBukkitPos);
+                        } else if (shuffle && pl.size() > 1) {
+                            int rnd = RANDOM.nextInt(pl.size());
+                            if (rnd == prevIdx) rnd = (rnd + 1) % pl.size();
+                            startIndex(pl, rnd, id, loc);
+                        } else if (pl.size() > 1 && nextIdx < pl.size()) {
                             startIndex(pl, nextIdx, id, loc);
                         } else if (repeat) {
                             startIndex(pl, 0, id, loc);
@@ -517,6 +581,7 @@ public final class ClientBoomboxController {
 
         if (dirty && ++idleSaveTicks >= 40) saveNow();
         com.customdiscs.ui.RecordPlayerScreen.tickStation();
+        PerfMonitor.check("boombox-tick", tickStart, 5.0, "");
     }
 
     private static BoomboxLocation findBoomboxLocation(

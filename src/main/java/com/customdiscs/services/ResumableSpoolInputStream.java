@@ -35,6 +35,9 @@ public final class ResumableSpoolInputStream extends InputStream {
     private final int maxBytes;
     private final Object lock = new Object();
     private final List<byte[]> chunks = new ArrayList<>();
+    private final List<Long> chunkStarts = new ArrayList<>();
+    private long flushedTotal;
+    private int readChunkIndex;
     private long totalReceived;
     private long expectedTotal = -1L;
     private boolean spoolDone;
@@ -182,7 +185,9 @@ public final class ResumableSpoolInputStream extends InputStream {
             System.arraycopy(data, 0, stored, 0, len);
         }
         synchronized (lock) {
+            chunkStarts.add(flushedTotal);
             chunks.add(stored);
+            flushedTotal += len;
             lock.notifyAll();
         }
     }
@@ -215,18 +220,32 @@ public final class ResumableSpoolInputStream extends InputStream {
         if (len <= 0) return 0;
         synchronized (lock) {
             while (!closed) {
-                long available = flushedBytes() - readPos;
+                long available = flushedTotal - readPos;
                 if (available > 0L) {
                     int toCopy = (int) Math.min(len, available);
                     int copied = 0;
-                    while (copied < toCopy) {
-                        byte[] chunk = chunkAtOffset(readPos);
-                        if (chunk == null) break;
-                        int offsetInChunk = offsetInChunk(readPos);
-                        int take = Math.min(toCopy - copied, chunk.length - offsetInChunk);
+                    while (copied < toCopy && readChunkIndex < chunks.size()) {
+                        byte[] chunk = chunks.get(readChunkIndex);
+                        if (chunk == null) {
+                            readChunkIndex++;
+                            continue;
+                        }
+                        long start = chunkStarts.get(readChunkIndex);
+                        int offsetInChunk = (int) (readPos - start);
+                        int remainingInChunk = chunk.length - offsetInChunk;
+                        if (remainingInChunk <= 0) {
+                            chunks.set(readChunkIndex, null);
+                            readChunkIndex++;
+                            continue;
+                        }
+                        int take = Math.min(toCopy - copied, remainingInChunk);
                         System.arraycopy(chunk, offsetInChunk, b, off + copied, take);
                         readPos += take;
                         copied += take;
+                        if (offsetInChunk + take >= chunk.length) {
+                            chunks.set(readChunkIndex, null);
+                            readChunkIndex++;
+                        }
                     }
                     return copied > 0 ? copied : -1;
                 }
@@ -245,36 +264,6 @@ public final class ResumableSpoolInputStream extends InputStream {
         }
     }
 
-    private long flushedBytes() {
-        int n = chunks.size();
-        if (n == 0) return 0L;
-        long total = 0L;
-        for (int i = 0; i < n; i++) {
-            total += chunks.get(i).length;
-        }
-        return total;
-    }
-
-    private byte[] chunkAtOffset(long pos) {
-        long cursor = 0L;
-        for (int i = 0; i < chunks.size(); i++) {
-            byte[] c = chunks.get(i);
-            if (pos < cursor + c.length) return c;
-            cursor += c.length;
-        }
-        return null;
-    }
-
-    private int offsetInChunk(long pos) {
-        long cursor = 0L;
-        for (int i = 0; i < chunks.size(); i++) {
-            byte[] c = chunks.get(i);
-            if (pos < cursor + c.length) return (int) (pos - cursor);
-            cursor += c.length;
-        }
-        return 0;
-    }
-
     @Override
     public void close() {
         if (!closed) {
@@ -282,6 +271,7 @@ public final class ResumableSpoolInputStream extends InputStream {
             spoolThread.interrupt();
             synchronized (lock) {
                 chunks.clear();
+                chunkStarts.clear();
                 spoolDone = true;
                 lock.notifyAll();
             }

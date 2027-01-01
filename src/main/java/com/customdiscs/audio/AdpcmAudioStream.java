@@ -13,10 +13,15 @@ import java.nio.file.Path;
 import java.util.function.BooleanSupplier;
 
 public class AdpcmAudioStream implements PcmAudioSource {
+    private static final ByteBuffer EMPTY_DIRECT = ByteBuffer.allocateDirect(0);
+    private static final int DIRECT_POOL_SIZE = 4;
+
     private final AudioFormat format;
     private final int totalSamples;
     private final BooleanSupplier stopped;
     private int currentSample;
+    private final ByteBuffer[] directPool = new ByteBuffer[DIRECT_POOL_SIZE];
+    private int directPoolCursor;
 
     // Режим VKRA: чистый 16-битный PCM, декодированный из исходного MP3/AAC без пережатия
     private final short[] rawPcm;
@@ -72,6 +77,7 @@ public class AdpcmAudioStream implements PcmAudioSource {
                 raf.close();
                 raf = null;
 
+                long decodeStart = PerfMonitor.start();
                 PureJavaAudioDecoder.DecodedPcm decoded;
                 try {
                     decoded = PureJavaAudioDecoder.decodeNativeMonoPcm(encoded, DiscTrackData.MAX_DURATION_SEC);
@@ -80,6 +86,8 @@ public class AdpcmAudioStream implements PcmAudioSource {
                     throw new IOException("Декодирование прервано", e);
                 }
                 AudioNormalizer.normalizeAndLimit(decoded.monoPcm(), decoded.sampleRate());
+                PerfMonitor.check("vkra-decode", decodeStart, 200.0,
+                    "bytes=" + encoded.length + ", samples=" + decoded.monoPcm().length);
 
                 this.rawPcm = decoded.monoPcm();
                 this.totalSamples = this.rawPcm.length;
@@ -120,16 +128,30 @@ public class AdpcmAudioStream implements PcmAudioSource {
         return stopped.getAsBoolean();
     }
 
+    private ByteBuffer borrowDirect(int bytes) {
+        int slot = directPoolCursor;
+        directPoolCursor = (directPoolCursor + 1) & (DIRECT_POOL_SIZE - 1);
+        ByteBuffer buf = directPool[slot];
+        if (buf == null || buf.capacity() < bytes) {
+            buf = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            directPool[slot] = buf;
+        } else {
+            buf.clear();
+            buf.order(ByteOrder.LITTLE_ENDIAN);
+        }
+        return buf;
+    }
+
     @Override
     public ByteBuffer read(int size) throws IOException {
         if (isStopped() || currentSample >= totalSamples) {
-            return ByteBuffer.allocateDirect(0);
+            return EMPTY_DIRECT.slice();
         }
 
         if (rawPcm != null) {
             int maxSamples = Math.max(1024, size / 2);
             int count = Math.min(maxSamples, totalSamples - currentSample);
-            ByteBuffer out = ByteBuffer.allocateDirect(count * 2).order(ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer out = borrowDirect(count * 2);
             for (int i = 0; i < count; i++) {
                 out.putShort(rawPcm[currentSample + i]);
             }
@@ -139,8 +161,7 @@ public class AdpcmAudioStream implements PcmAudioSource {
         }
 
         int blocks = Math.max(1, size / (ImaAdpcmCodec.SAMPLES_PER_BLOCK * 2));
-        ByteBuffer out = ByteBuffer.allocateDirect(blocks * ImaAdpcmCodec.SAMPLES_PER_BLOCK * 2)
-            .order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer out = borrowDirect(blocks * ImaAdpcmCodec.SAMPLES_PER_BLOCK * 2);
 
         for (int b = 0; b < blocks && currentSample < totalSamples; b++) {
             int toRead = Math.min(ImaAdpcmCodec.SAMPLES_PER_BLOCK, totalSamples - currentSample);

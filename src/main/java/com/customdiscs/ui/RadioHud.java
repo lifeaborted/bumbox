@@ -152,6 +152,7 @@ public final class RadioHud {
     public static void render(GuiGraphics g, DeltaTracker delta) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || (songs.isEmpty() && boomboxSong == null)) return;
+        long hudStart = com.customdiscs.audio.PerfMonitor.start();
         double now = mc.level.getGameTime() + delta.getGameTimeDeltaPartialTick(false);
         Song next = null;
         double closest = Double.MAX_VALUE;
@@ -197,8 +198,8 @@ public final class RadioHud {
         double time = effectiveTime(current, now);
         int total = Math.max(1, d.durationSec());
         if (time >= total) return;
-        if (!paused && (long) (time * 30) != sampleAt) {
-            sampleAt = (long) (time * 30);
+        if (!paused && (long) (time * 15) != sampleAt) {
+            sampleAt = (long) (time * 15);
             current.spectrumConsumer().accept(time, bars);
         } else if (paused) {
             Arrays.fill(bars, 0.0f);
@@ -242,10 +243,11 @@ public final class RadioHud {
             g.fill(u, y + 54 - h, u + 3, y + 54, i >= 19 ? RED : CYAN);
         }
         String clock = stamp((int) time) + " / " + stamp(total);
-        if (!paused && sampleAt % 30 < 20) g.fill(tx, y + 60, tx + 4, y + 64, RED);
+        if (!paused && sampleAt % 15 < 10) g.fill(tx, y + 60, tx + 4, y + 64, RED);
         g.drawString(f, clock, end - 10 - f.width(clock), y + 59, MUTED, false);
         g.fill(a, y + 70, end - 10, y + 72, 0xff243745);
         g.fill(a, y + 70, a + (int) (172 * time / total), y + 72, CYAN);
+        com.customdiscs.audio.PerfMonitor.check("radio-hud-render", hudStart, 3.0, "");
     }
 
     private static String stamp(int s) { return s / 60 + ":" + (s % 60 < 10 ? "0" : "") + s % 60; }

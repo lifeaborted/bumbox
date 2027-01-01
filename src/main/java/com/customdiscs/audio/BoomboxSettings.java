@@ -19,13 +19,17 @@ public final class BoomboxSettings {
 
     private BoomboxSettings() {}
 
-    public record Snapshot(EqualizerState equalizer, float volume, boolean repeat) {
+    public record Snapshot(EqualizerState equalizer, float volume, boolean repeat, boolean shuffle) {
         public Snapshot(EqualizerState equalizer, float volume) {
-            this(equalizer, volume, false);
+            this(equalizer, volume, false, false);
+        }
+
+        public Snapshot(EqualizerState equalizer, float volume, boolean repeat) {
+            this(equalizer, volume, repeat, false);
         }
 
         public static Snapshot defaults() {
-            return new Snapshot(EqualizerState.defaults(), DEFAULT_VOLUME, false);
+            return new Snapshot(EqualizerState.defaults(), DEFAULT_VOLUME, false, false);
         }
     }
 
@@ -52,17 +56,23 @@ public final class BoomboxSettings {
             volume = Math.max(0.0f, Math.min(1.0f, volume));
             boolean repeat = root.has("repeat") && root.get("repeat").isJsonPrimitive()
                 && root.get("repeat").getAsBoolean();
-            return new Snapshot(state, volume, repeat);
+            boolean shuffle = root.has("shuffle") && root.get("shuffle").isJsonPrimitive()
+                && root.get("shuffle").getAsBoolean();
+            return new Snapshot(state, volume, repeat, shuffle);
         } catch (Exception ignored) {
             return Snapshot.defaults();
         }
     }
 
     public static void save(Path file, EqualizerState state, float volume) throws IOException {
-        save(file, state, volume, false);
+        save(file, state, volume, false, false);
     }
 
     public static void save(Path file, EqualizerState state, float volume, boolean repeat) throws IOException {
+        save(file, state, volume, repeat, false);
+    }
+
+    public static void save(Path file, EqualizerState state, float volume, boolean repeat, boolean shuffle) throws IOException {
         Path parent = file.toAbsolutePath().getParent();
         if (parent != null) Files.createDirectories(parent);
 
@@ -71,6 +81,7 @@ public final class BoomboxSettings {
         root.addProperty("preset", state.preset());
         root.addProperty("volume", Math.max(0.0f, Math.min(1.0f, volume)));
         root.addProperty("repeat", repeat);
+        root.addProperty("shuffle", shuffle);
         JsonArray gains = new JsonArray();
         for (float gain : state.gainsDb()) {
             gains.add(gain);

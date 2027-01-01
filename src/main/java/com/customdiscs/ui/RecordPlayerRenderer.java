@@ -63,6 +63,9 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
     public void render(RecordPlayerBlockEntity be, float partialTick, PoseStack poses,
                        MultiBufferSource buffers, int light, int overlay) {
         if (be.getLevel() == null || !be.getBlockState().hasProperty(RecordPlayerBlock.FACING)) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && be.getBlockPos().distToCenterSqr(mc.player.position()) > 48.0 * 48.0) return;
+        long renderStart = com.customdiscs.audio.PerfMonitor.start();
         Direction facing = be.getBlockState().getValue(RecordPlayerBlock.FACING);
         // Не рисуем висящий в воздухе экран или антенну, если верхние блоки 2×2 отсутствуют
         if (!RecordPlayerBlock.isStructureComplete(be.getLevel(), be.getBlockPos(), facing)) return;
@@ -107,6 +110,7 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         renderPanel(poses, buffers, light, overlay, current, isPlaying, isPaused, isOnline, be.hasAntenna(),
             currentTrackNum, totalTracks, elapsedSec, totalSec, progress, upNext);
         poses.popPose();
+        com.customdiscs.audio.PerfMonitor.check("record-player-render", renderStart, 4.0, "");
     }
 
     public static void renderBukkitPanel(net.minecraft.nbt.CompoundTag state, PoseStack poses,
@@ -311,7 +315,6 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         if (font.width(text) <= maxFontPx) return text;
 
         String separator = "   •   ";
-        String loop = text + separator + text;
         int cycleChars = text.length() + separator.length();
         // ~2.5с пауза на первом символе (начало строки всегда видно полностью), затем ~180мс на символ
         int pauseSteps = 14;
@@ -320,13 +323,18 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         int charOffset = step < pauseSteps ? 0 : (int) (step - pauseSteps);
         if (charOffset >= cycleChars) charOffset = 0;
 
+        if (charOffset == 0) {
+            return font.plainSubstrByWidth(text, maxFontPx);
+        }
+        String loop = text + separator + text;
         String shifted = loop.substring(charOffset);
         return font.plainSubstrByWidth(shifted, maxFontPx);
     }
 
     private static String formatTime(int sec) {
         int s = Math.max(0, sec);
-        return (s / 60) + ":" + String.format(Locale.ROOT, "%02d", s % 60);
+        int rem = s % 60;
+        return (s / 60) + (rem < 10 ? ":0" : ":") + rem;
     }
 
     /**

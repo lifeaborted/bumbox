@@ -62,5 +62,25 @@ class BoomboxSettingsTest {
         assertEquals(-12.0f, loaded.equalizer().gainDb(1), 0.001f);
         assertEquals(8.0f, loaded.equalizer().gainDb(9), 0.001f);
         assertEquals(1.0f, loaded.volume(), 0.001f);
+        assertFalse(loaded.repeat());
+        assertFalse(loaded.shuffle());
+    }
+
+    @Test
+    void roundTripsRepeatAndShuffle(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("customdiscs/boombox.json");
+        EqualizerState state = EqualizerState.defaults();
+
+        BoomboxSettings.save(file, state, 0.5f, true, true);
+        BoomboxSettings.Snapshot loaded = BoomboxSettings.load(file);
+
+        assertTrue(loaded.repeat());
+        assertTrue(loaded.shuffle());
+
+        BoomboxSettings.save(file, state, 0.5f, false, true);
+        BoomboxSettings.Snapshot loaded2 = BoomboxSettings.load(file);
+
+        assertFalse(loaded2.repeat());
+        assertTrue(loaded2.shuffle());
     }
 }

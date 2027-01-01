@@ -21,7 +21,7 @@ public final class AudioExecutors {
         return t;
     });
 
-    public static final ExecutorService IO_EXECUTOR = Executors.newFixedThreadPool(2, r -> {
+    public static final ExecutorService IO_EXECUTOR = Executors.newFixedThreadPool(3, r -> {
         Thread t = new Thread(r, "customdiscs-io-" + IO_IDX.getAndIncrement());
         t.setDaemon(true);
         t.setPriority(AUDIO_PRIORITY);

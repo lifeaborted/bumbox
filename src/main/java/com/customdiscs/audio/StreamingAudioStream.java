@@ -61,9 +61,17 @@ public final class StreamingAudioStream implements PcmAudioSource {
     private int currentOffset;
     private boolean reachedEof;
 
-    // Кольцевой буфер последних сэмплов для живого FFT-спектра в HUD
+    private static final ByteBuffer EMPTY_DIRECT = ByteBuffer.allocateDirect(0);
+    private static final int DIRECT_POOL_SIZE = 4;
+
+    // Кольцевой буфер последних сэмплов для живого FFT-спектра в HUD (без аллокаций на Render Thread)
     private final short[] spectrumRing = new short[SPECTRUM_RING];
+    private final short[] spectrumSnapshot = new short[SPECTRUM_RING];
     private volatile int spectrumWritePos;
+
+    // Пул из 4 DirectByteBuffer — исключает постоянные off-heap аллокации 12.5 раз/сек
+    private final ByteBuffer[] directPool = new ByteBuffer[DIRECT_POOL_SIZE];
+    private int directPoolCursor;
 
     // Мягкая потоковая нормализация (RMS-оценка + tanh-лимитер без ожидания конца трека)
     private double runningPower = 0.04;
@@ -101,13 +109,12 @@ public final class StreamingAudioStream implements PcmAudioSource {
     @Override
     public void spectrum(double seconds, float[] bars) {
         int wp = spectrumWritePos;
-        short[] snapshot = new short[SPECTRUM_RING];
         int tail = SPECTRUM_RING - wp;
-        System.arraycopy(spectrumRing, wp, snapshot, 0, tail);
-        System.arraycopy(spectrumRing, 0, snapshot, tail, wp);
+        System.arraycopy(spectrumRing, wp, spectrumSnapshot, 0, tail);
+        System.arraycopy(spectrumRing, 0, spectrumSnapshot, tail, wp);
         double sr = format.getSampleRate();
         double endSec = Math.max(0.0, (SPECTRUM_RING - 1024) / Math.max(8000.0, sr));
-        Spectrum.measure(snapshot, (int) Math.round(sr), endSec, bars);
+        Spectrum.measure(spectrumSnapshot, (int) Math.round(sr), endSec, bars);
     }
 
     @Override
@@ -115,13 +122,28 @@ public final class StreamingAudioStream implements PcmAudioSource {
         return format;
     }
 
+    private ByteBuffer borrowDirect(int bytes) {
+        int slot = directPoolCursor;
+        directPoolCursor = (directPoolCursor + 1) & (DIRECT_POOL_SIZE - 1);
+        ByteBuffer buf = directPool[slot];
+        if (buf == null || buf.capacity() < bytes) {
+            buf = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            directPool[slot] = buf;
+        } else {
+            buf.clear();
+            buf.order(ByteOrder.LITTLE_ENDIAN);
+        }
+        return buf;
+    }
+
     @Override
     public ByteBuffer read(int size) throws IOException {
         if (closed.get() || reachedEof) {
-            return ByteBuffer.allocateDirect(0);
+            return EMPTY_DIRECT.slice();
         }
+        long t0 = PerfMonitor.start();
         int targetSamples = Math.max(1024, size / 2);
-        ByteBuffer out = ByteBuffer.allocateDirect(targetSamples * 2).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer out = borrowDirect(targetSamples * 2);
         int written = 0;
 
         while (written < targetSamples && !closed.get()) {
@@ -141,6 +163,7 @@ public final class StreamingAudioStream implements PcmAudioSource {
                     // Если часть данных уже собрана, отдаём OpenAL без лишнего ожидания;
                     // иначе отдаём короткую тишину, чтобы OpenAL не оборвал поток раньше времени.
                     if (written == 0) {
+                        PerfMonitor.note("stream-underrun", "pcmQueue пуст — вставлена короткая тишина");
                         for (int i = 0; i < SILENCE_SAMPLES; i++) {
                             out.putShort((short) 0);
                         }
@@ -169,6 +192,7 @@ public final class StreamingAudioStream implements PcmAudioSource {
             written += take;
         }
         out.flip();
+        PerfMonitor.check("stream-read", t0, 35.0, "samples=" + written);
         return out;
     }
 

@@ -81,6 +81,9 @@ public final class MpegTsAndFmp4Demuxer {
     public static byte[] demuxFmp4ToAdts(byte[] data) throws IOException {
         int[] aacConfig = new int[3]; // [profile, freqIndex, channelConfig]
         boolean[] hasConfig = new boolean[1];
+        boolean[] foundEncrypted = new boolean[1];
+        boolean[] foundOpus = new boolean[1];
+        int[] trexDefaultSampleSize = new int[1];
         List<Integer> currentSamples = new ArrayList<>();
         ByteArrayOutputStream adtsOut = new ByteArrayOutputStream(data.length);
 
@@ -97,10 +100,10 @@ public final class MpegTsAndFmp4Demuxer {
             int end = pos + (int) size;
 
             if (isBox(data, pos + 4, "moov")) {
-                findEsds(data, pos + headerLen, end, aacConfig, hasConfig);
+                findEsds(data, pos + headerLen, end, aacConfig, hasConfig, foundEncrypted, foundOpus, trexDefaultSampleSize);
             } else if (isBox(data, pos + 4, "moof")) {
                 currentSamples.clear();
-                parseMoof(data, pos + headerLen, end, currentSamples);
+                parseMoof(data, pos + headerLen, end, currentSamples, trexDefaultSampleSize[0]);
             } else if (isBox(data, pos + 4, "mdat") && hasConfig[0] && !currentSamples.isEmpty()) {
                 int mdatPos = pos + headerLen;
                 for (int sampleSize : currentSamples) {
@@ -114,25 +117,43 @@ public final class MpegTsAndFmp4Demuxer {
             pos = end;
         }
         if (adtsOut.size() == 0) {
+            if (foundEncrypted[0]) {
+                throw new IOException("Аудиопоток защищён DRM (encrypted fMP4/enca) и не может быть декодирован.");
+            }
+            if (foundOpus[0]) {
+                throw new IOException("В fMP4 обнаружен кодек Opus (требуется AAC или MP3).");
+            }
             throw new IOException("В fMP4 не найдено AAC-аудио.");
         }
         return adtsOut.toByteArray();
     }
 
-    private static void findEsds(byte[] d, int start, int end, int[] cfg, boolean[] found) {
+    private static void findEsds(byte[] d, int start, int end, int[] cfg, boolean[] found,
+                                 boolean[] foundEncrypted, boolean[] foundOpus, int[] trexDefaultSampleSize) {
         int pos = start;
-        while (pos + 8 <= end && !found[0]) {
+        while (pos + 8 <= end) {
             long size = readU32(d, pos);
             if (size < 8 || pos + size > end) break;
             int boxEnd = pos + (int) size;
             if (isBox(d, pos + 4, "trak") || isBox(d, pos + 4, "mdia")
-                    || isBox(d, pos + 4, "minf") || isBox(d, pos + 4, "stbl")) {
-                findEsds(d, pos + 8, boxEnd, cfg, found);
-            } else if (isBox(d, pos + 4, "stsd")) {
-                findEsds(d, pos + 16, boxEnd, cfg, found);
-            } else if (isBox(d, pos + 4, "mp4a")) {
-                findEsds(d, pos + 36, boxEnd, cfg, found);
-            } else if (isBox(d, pos + 4, "esds")) {
+                    || isBox(d, pos + 4, "minf") || isBox(d, pos + 4, "stbl")
+                    || isBox(d, pos + 4, "mvex")) {
+                findEsds(d, pos + 8, boxEnd, cfg, found, foundEncrypted, foundOpus, trexDefaultSampleSize);
+            } else if (isBox(d, pos + 4, "trex") && pos + 28 <= boxEnd) {
+                trexDefaultSampleSize[0] = (int) readU32(d, pos + 24);
+            } else if (isBox(d, pos + 4, "stsd") && pos + 16 <= boxEnd) {
+                findEsds(d, pos + 16, boxEnd, cfg, found, foundEncrypted, foundOpus, trexDefaultSampleSize);
+            } else if (isBox(d, pos + 4, "enca")) {
+                foundEncrypted[0] = true;
+            } else if (isBox(d, pos + 4, "Opus") || isBox(d, pos + 4, "opus")) {
+                foundOpus[0] = true;
+            } else if (isBox(d, pos + 4, "mp4a") && !found[0]) {
+                int ver = (pos + 18 <= boxEnd) ? (((d[pos + 16] & 0xFF) << 8) | (d[pos + 17] & 0xFF)) : 0;
+                int inner = (ver == 1) ? 52 : (ver == 2 ? 72 : 36);
+                if (pos + inner < boxEnd) {
+                    findEsds(d, pos + inner, boxEnd, cfg, found, foundEncrypted, foundOpus, trexDefaultSampleSize);
+                }
+            } else if (isBox(d, pos + 4, "esds") && !found[0] && pos + 12 < boxEnd) {
                 parseEsds(d, pos + 12, boxEnd, cfg, found);
             }
             pos = boxEnd;
@@ -172,15 +193,15 @@ public final class MpegTsAndFmp4Demuxer {
         }
     }
 
-    private static void parseMoof(byte[] d, int start, int end, List<Integer> sampleSizes) {
+    private static void parseMoof(byte[] d, int start, int end, List<Integer> sampleSizes, int trexDefaultSampleSize) {
         int pos = start;
-        int defaultSampleSize = 0;
+        int defaultSampleSize = trexDefaultSampleSize;
         while (pos + 8 <= end) {
             long size = readU32(d, pos);
             if (size < 8 || pos + size > end) break;
             int boxEnd = pos + (int) size;
             if (isBox(d, pos + 4, "traf")) {
-                parseMoof(d, pos + 8, boxEnd, sampleSizes);
+                parseMoof(d, pos + 8, boxEnd, sampleSizes, defaultSampleSize);
             } else if (isBox(d, pos + 4, "tfhd") && pos + 16 <= boxEnd) {
                 int flags = ((d[pos + 9] & 0xFF) << 16) | ((d[pos + 10] & 0xFF) << 8) | (d[pos + 11] & 0xFF);
                 int p = pos + 16;

@@ -9,6 +9,7 @@ import com.customdiscs.block.RecordPlayerBlock;
 import com.customdiscs.block.RecordPlayerBlockEntity;
 import com.customdiscs.block.RecordPlayerMenu;
 import com.customdiscs.data.DiscTrackData;
+import com.customdiscs.data.FavoritesCache;
 import com.customdiscs.data.TokenStore;
 import com.customdiscs.network.DiscNetworking;
 import com.customdiscs.services.TrackProviders;
@@ -214,14 +215,33 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         if (catalogLoading && service.equals(catalogService)) return;
         int request = ++catalogRequest;
         catalogService = service;
-        catalog = List.of();
+        FavoritesCache.Entry cached = FavoritesCache.get(service);
+        if (!cached.isEmpty()) {
+            catalog = cached.tracks();
+            scrollOffset = 0;
+            catalogStatus = "Треков: " + cached.tracks().size();
+            if (!cached.isStale(FavoritesCache.DEFAULT_TTL_MS)) {
+                catalogLoading = false;
+                return;
+            }
+        } else {
+            catalog = List.of();
+            scrollOffset = 0;
+            catalogStatus = "Загрузка избранного…";
+        }
         catalogLoading = true;
-        catalogStatus = "Загрузка избранного…";
-        scrollOffset = 0;
         var client = minecraft;
         Thread.ofVirtual().start(() -> {
             try {
-                var entries = List.copyOf(TrackProviders.fetchFavorites(service, TokenStore.load(), 100));
+                var entries = List.copyOf(TrackProviders.fetchFavorites(
+                    service, TokenStore.load(), TrackProviders.DEFAULT_FAVORITES_LIMIT,
+                    partial -> client.execute(() -> {
+                        if (request != catalogRequest || !BukkitDeviceUi.active(menu)) return;
+                        catalog = partial;
+                        catalogStatus = "Загрузка: " + partial.size() + "…";
+                    })
+                ));
+                FavoritesCache.put(service, entries);
                 client.execute(() -> {
                     if (request != catalogRequest || !BukkitDeviceUi.active(menu)) return;
                     catalog = entries;
@@ -261,24 +281,54 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
 
     private void selectService(String service) {
         if (!hasAntenna()) return;
+        boolean forceRefresh = service.equalsIgnoreCase(activeService);
         activeService = service;
-        loadFavorites();
+        FavoritesCache.Entry cached = FavoritesCache.get(service);
+        if (!cached.isEmpty()) {
+            favorites = cached.tracks();
+            activeFavIndex = -1;
+            scrollOffset = 0;
+            stationStatus = "Треков: " + cached.tracks().size();
+            if (!cached.isStale(FavoritesCache.DEFAULT_TTL_MS) && !forceRefresh) {
+                return;
+            }
+        }
+        loadFavorites(!cached.isEmpty());
     }
 
     private void loadFavorites() {
+        loadFavorites(false);
+    }
+
+    private void loadFavorites(boolean hasCached) {
         if (loadingFavorites) return;
         String service = activeService;
         loadingFavorites = true;
-        stationStatus = "Загрузка (" + service.toUpperCase(Locale.ROOT) + ")…";
+        stationStatus = hasCached
+            ? "Обновление: " + favorites.size() + "…"
+            : "Загрузка (" + service.toUpperCase(Locale.ROOT) + ")…";
         Thread.ofVirtual().start(() -> {
             try {
-                List<TrackProviders.FavoriteTrack> loaded = TrackProviders.fetchFavorites(service, TokenStore.load(), 100);
-                favorites = List.copyOf(loaded);
-                activeFavIndex = -1;
-                scrollOffset = 0;
-                stationStatus = loaded.isEmpty()
-                    ? "Избранное пусто"
-                    : "Треков: " + loaded.size();
+                List<TrackProviders.FavoriteTrack> loaded = TrackProviders.fetchFavorites(
+                    service, TokenStore.load(), TrackProviders.DEFAULT_FAVORITES_LIMIT,
+                    partial -> {
+                        if (service.equalsIgnoreCase(activeService)) {
+                            favorites = partial;
+                            stationStatus = "Загрузка: " + partial.size() + "…";
+                        }
+                    }
+                );
+                FavoritesCache.put(service, loaded);
+                if (service.equalsIgnoreCase(activeService)) {
+                    favorites = List.copyOf(loaded);
+                    if (!hasCached) {
+                        activeFavIndex = -1;
+                        scrollOffset = 0;
+                    }
+                    stationStatus = loaded.isEmpty()
+                        ? "Избранное пусто"
+                        : "Треков: " + loaded.size();
+                }
             } catch (Exception e) {
                 LOGGER.warn("RecordPlayer: failed to load {} favorites: {}", service, e.getMessage());
                 stationStatus = "Ошибка: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());

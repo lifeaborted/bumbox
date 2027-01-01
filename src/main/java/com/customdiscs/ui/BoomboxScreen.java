@@ -3,6 +3,7 @@ package com.customdiscs.ui;
 import com.customdiscs.audio.ClientBoomboxController;
 import com.customdiscs.audio.OnlineStreamEngine;
 import com.customdiscs.data.DiscTrackData;
+import com.customdiscs.data.FavoritesCache;
 import com.customdiscs.data.TokenStore;
 import com.customdiscs.menu.BoomboxMenu;
 import com.customdiscs.services.TrackProviders;
@@ -12,9 +13,11 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 
 /**
  * GUI переносного бумбокса в едином стиле Vanilla / Deepslate:
@@ -49,16 +52,19 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     private Button playButton;
     private Button nextButton;
     private Button stopButton;
+    private Button shuffleButton;
     private Button repeatButton;
     private Button netVkBtn;
     private Button netYaBtn;
     private Button netYtBtn;
     private Button netScBtn;
 
+    private static final Random RANDOM = new Random();
     private int listScroll;
     private List<DiscTrackData> lastSlotPlaylist = List.of();
     private boolean slotInitialized;
     private static volatile List<TrackProviders.FavoriteTrack> boomboxFavorites = List.of();
+    private static volatile String boomboxService = "";
     private static volatile int boomboxFavIndex = -1;
     private static volatile String boomboxNetStatus = "Выберите сервис";
     private static volatile boolean boomboxNetLoading = false;
@@ -87,23 +93,39 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
                 eqPanel.syncWidgets();
             }).bounds(x + imageWidth - 30, y + 2, 24, 13).build());
 
-        // Строка управления воспроизведением (y = 63)
+        // Строка управления воспроизведением (y = 63, ширина 214px: 8..222)
         prevButton = addRenderableWidget(Button.builder(
             Component.literal("|<"), b -> onPrev()
-        ).bounds(x + 8, y + 63, 22, 14).build());
+        ).bounds(x + 8, y + 63, 20, 14).build());
         playButton = addRenderableWidget(Button.builder(
-            Component.literal("▶"), b -> onPlay()
-        ).bounds(x + 32, y + 63, 50, 14).build());
+            Component.literal("Играть"), b -> onPlay()
+        ).bounds(x + 30, y + 63, 46, 14).build());
         nextButton = addRenderableWidget(Button.builder(
             Component.literal(">|"), b -> onNext()
-        ).bounds(x + 84, y + 63, 22, 14).build());
+        ).bounds(x + 78, y + 63, 20, 14).build());
         stopButton = addRenderableWidget(Button.builder(
-            Component.literal("Стоп"), b -> { if (!BukkitDeviceUi.send(menu, BukkitDeviceUi.STOP)) ClientBoomboxController.stopActive(); }
-        ).bounds(x + 108, y + 63, 46, 14).build());
+            Component.literal("■"), b -> {
+                if (isOnlinePlayingOnBoombox()) {
+                    ClientBoomboxController.stopActive();
+                } else if (!BukkitDeviceUi.send(menu, BukkitDeviceUi.STOP)) {
+                    ClientBoomboxController.stopActive();
+                }
+            }
+        ).bounds(x + 100, y + 63, 20, 14).build());
+        shuffleButton = addRenderableWidget(Button.builder(
+            Component.literal("Перем"), b -> {
+                if (isOnlinePlayingOnBoombox() || !BukkitDeviceUi.send(menu, BukkitDeviceUi.SHUFFLE)) {
+                    ClientBoomboxController.toggleShuffle();
+                }
+            }
+        ).bounds(x + 122, y + 63, 49, 14).build());
         repeatButton = addRenderableWidget(Button.builder(
-            Component.translatable("gui.customdiscs.boombox.repeat.off"),
-            b -> { if (!BukkitDeviceUi.send(menu, BukkitDeviceUi.REPEAT)) ClientBoomboxController.toggleRepeat(); }
-        ).bounds(x + 156, y + 63, 66, 14).build());
+            Component.literal("Повт"), b -> {
+                if (isOnlinePlayingOnBoombox() || !BukkitDeviceUi.send(menu, BukkitDeviceUi.REPEAT)) {
+                    ClientBoomboxController.toggleRepeat();
+                }
+            }
+        ).bounds(x + 173, y + 63, 49, 14).build());
 
         // Строка вкладок платформ (y = 79) — Акк. в шапке окна
         netVkBtn = addRenderableWidget(Button.builder(Component.literal("VK"), b -> loadNetFavorites("vk"))
@@ -120,16 +142,46 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     private void loadNetFavorites(String service) {
-        if (boomboxNetLoading || !menu.hasAntenna()) return;
+        if (!menu.hasAntenna()) return;
+        String prevService = boomboxService;
+        FavoritesCache.Entry cached = FavoritesCache.get(service);
+        if (!cached.isEmpty()) {
+            boomboxFavorites = cached.tracks();
+            boomboxService = service;
+            boomboxFavIndex = -1;
+            listScroll = 0;
+            boomboxNetStatus = "Треков: " + cached.tracks().size();
+        }
+        boolean forceRefresh = service.equalsIgnoreCase(prevService);
+        if (!cached.isEmpty() && !cached.isStale(FavoritesCache.DEFAULT_TTL_MS) && !forceRefresh) {
+            return;
+        }
+        if (boomboxNetLoading) return;
+        boomboxService = service;
         boomboxNetLoading = true;
-        boomboxNetStatus = "Загрузка (" + service.toUpperCase(Locale.ROOT) + ")…";
+        boomboxNetStatus = cached.isEmpty()
+            ? "Загрузка (" + service.toUpperCase(Locale.ROOT) + ")…"
+            : "Обновление: " + cached.tracks().size() + "…";
         Thread.ofVirtual().start(() -> {
             try {
-                List<TrackProviders.FavoriteTrack> loaded = TrackProviders.fetchFavorites(service, TokenStore.load(), 100);
-                boomboxFavorites = List.copyOf(loaded);
-                boomboxFavIndex = -1;
-                listScroll = 0;
-                boomboxNetStatus = loaded.isEmpty() ? "Избранное пусто" : "Треков: " + loaded.size();
+                List<TrackProviders.FavoriteTrack> loaded = TrackProviders.fetchFavorites(
+                    service, TokenStore.load(), TrackProviders.DEFAULT_FAVORITES_LIMIT,
+                    partial -> {
+                        if (service.equalsIgnoreCase(boomboxService)) {
+                            boomboxFavorites = partial;
+                            boomboxNetStatus = "Загрузка: " + partial.size() + "…";
+                        }
+                    }
+                );
+                FavoritesCache.put(service, loaded);
+                if (service.equalsIgnoreCase(boomboxService)) {
+                    boomboxFavorites = List.copyOf(loaded);
+                    if (cached.isEmpty()) {
+                        boomboxFavIndex = -1;
+                        listScroll = 0;
+                    }
+                    boomboxNetStatus = loaded.isEmpty() ? "Избранное пусто" : "Треков: " + loaded.size();
+                }
             } catch (Exception e) {
                 boomboxNetStatus = "Ошибка: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
             } finally {
@@ -153,8 +205,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
 
     private void onPrev() {
         if (isOnlinePlayingOnBoombox() && menu.hasAntenna() && !boomboxFavorites.isEmpty()) {
-            int cur = boomboxFavIndex < 0 ? 0 : boomboxFavIndex;
-            streamFavoriteOnBoombox((cur - 1 + boomboxFavorites.size()) % boomboxFavorites.size());
+            playAdjacentOnline(-1);
             return;
         }
         if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PREV)) return;
@@ -163,12 +214,25 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
 
     private void onNext() {
         if (isOnlinePlayingOnBoombox() && menu.hasAntenna() && !boomboxFavorites.isEmpty()) {
-            int cur = boomboxFavIndex < 0 ? 0 : boomboxFavIndex;
-            streamFavoriteOnBoombox((cur + 1) % boomboxFavorites.size());
+            playAdjacentOnline(1);
             return;
         }
         if (BukkitDeviceUi.send(menu, BukkitDeviceUi.NEXT)) return;
         ClientBoomboxController.playNext();
+    }
+
+    private void playAdjacentOnline(int delta) {
+        List<TrackProviders.FavoriteTrack> list = boomboxFavorites;
+        if (list.isEmpty()) return;
+        int next;
+        if (ClientBoomboxController.shuffle() && list.size() > 1) {
+            next = RANDOM.nextInt(list.size());
+            if (next == boomboxFavIndex) next = (next + 1) % list.size();
+        } else {
+            int cur = boomboxFavIndex < 0 ? 0 : boomboxFavIndex;
+            next = (cur + delta + list.size()) % list.size();
+        }
+        streamFavoriteOnBoombox(next);
     }
 
     private void onPlay() {
@@ -257,8 +321,12 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             playButton.setMessage(Component.translatable("gui.customdiscs.boombox.play"));
         }
         stopButton.active = isCurrent;
-        repeatButton.setMessage(Component.translatable(((bukkit && !onlineOnBoombox) ? state.getBoolean("customdiscs:repeat") : ClientBoomboxController.repeat())
-            ? "gui.customdiscs.boombox.repeat.on" : "gui.customdiscs.boombox.repeat.off"));
+        boolean shufNow = (bukkit && !onlineOnBoombox) ? state.getBoolean("customdiscs:shuffle") : ClientBoomboxController.shuffle();
+        boolean repNow = (bukkit && !onlineOnBoombox) ? state.getBoolean("customdiscs:repeat") : ClientBoomboxController.repeat();
+        if (shuffleButton != null) {
+            shuffleButton.setMessage(Component.literal(shufNow ? "Перем*" : "Перем"));
+        }
+        repeatButton.setMessage(Component.literal(repNow ? "Повт*" : "Повт"));
 
         if (netVkBtn != null) netVkBtn.active = antenna && !boomboxNetLoading;
         if (netYaBtn != null) netYaBtn.active = antenna && !boomboxNetLoading;
@@ -488,6 +556,10 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             graphics.renderTooltip(font, font.split(Component.literal(line), 170), mouseX, mouseY);
             return true;
         }
+        if (stopButton != null && stopButton.isMouseOver(mouseX, mouseY)) {
+            graphics.renderTooltip(font, Component.literal("Стоп"), mouseX, mouseY);
+            return true;
+        }
         return false;
     }
 
@@ -531,23 +603,49 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     private void streamFavoriteOnBoombox(int index) {
-        List<TrackProviders.FavoriteTrack> list = boomboxFavorites;
-        if (index < 0 || index >= list.size() || !menu.hasAntenna()) return;
-        TrackProviders.FavoriteTrack track = list.get(index);
-        TrackProviders.FavoriteTrack nextTrack = (index + 1 < list.size()) ? list.get(index + 1) : null;
-        boomboxFavIndex = index;
-        boomboxNetStatus = "Буферизация: " + track.title();
-
+        if (!menu.hasAntenna()) return;
         boolean bukkit = BukkitDeviceUi.active(menu);
         var state = bukkit ? BukkitDeviceUi.state(menu) : null;
         String resolvedId = (bukkit && state != null && state.contains("customdiscs:device"))
             ? state.getString("customdiscs:device") : menu.boomboxId();
-        net.minecraft.world.phys.Vec3 bukkitPos = (bukkit && state != null && state.contains("customdiscs:station_x"))
-            ? new net.minecraft.world.phys.Vec3(
+        Vec3 bukkitPos = (bukkit && state != null && state.contains("customdiscs:station_x"))
+            ? new Vec3(
                 state.getInt("customdiscs:station_x") + 0.5,
                 state.getInt("customdiscs:station_y") + 0.35,
                 state.getInt("customdiscs:station_z") + 0.5)
             : null;
+        startFavoriteOnBoomboxStatic(index, resolvedId, bukkit, bukkitPos);
+    }
+
+    public static void onOnlineTrackFinished(String boomboxId, boolean bukkit, Vec3 bukkitPos) {
+        List<TrackProviders.FavoriteTrack> list = boomboxFavorites;
+        if (list.isEmpty()) return;
+        int prev = boomboxFavIndex;
+        int nextIdx;
+        if (ClientBoomboxController.shuffle() && list.size() > 1) {
+            nextIdx = RANDOM.nextInt(list.size());
+            if (nextIdx == prev) nextIdx = (nextIdx + 1) % list.size();
+        } else {
+            nextIdx = prev + 1;
+            if (nextIdx >= list.size()) {
+                nextIdx = ClientBoomboxController.repeat() ? 0 : -1;
+            }
+        }
+        if (nextIdx >= 0) {
+            startFavoriteOnBoomboxStatic(nextIdx, boomboxId, bukkit, bukkitPos);
+        }
+    }
+
+    private static void startFavoriteOnBoomboxStatic(int index, String resolvedId, boolean bukkit, Vec3 bukkitPos) {
+        List<TrackProviders.FavoriteTrack> list = boomboxFavorites;
+        if (index < 0 || index >= list.size()) return;
+        TrackProviders.FavoriteTrack track = list.get(index);
+        int prefetchIdx = (!ClientBoomboxController.shuffle() && index + 1 < list.size()) ? (index + 1)
+            : (ClientBoomboxController.repeat() && list.size() > 1 ? 0 : -1);
+        TrackProviders.FavoriteTrack nextTrack = (prefetchIdx >= 0 && prefetchIdx != index) ? list.get(prefetchIdx) : null;
+        boomboxFavIndex = index;
+        boomboxNetStatus = "Буферизация: " + track.title();
+
         OnlineStreamEngine.playAsync(track, nextTrack, ready -> {
             RecordPlayerScreen.stopStationStream();
             ClientBoomboxController.startOnlineStream(ready.data(), ready.stream(), resolvedId, bukkit, bukkitPos);
