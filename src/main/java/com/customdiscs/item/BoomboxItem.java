@@ -14,35 +14,41 @@ import net.fabricmc.fabric.api.screenhandler.v1.ExtendedScreenHandlerFactory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.item.Item;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.item.context.UseOnContext;
+import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 
 import java.util.List;
 import java.util.UUID;
 
 /**
- * Отдельный предмет-бумбокс. ПКМ по воздуху или блоку открывает меню с
- * пластинкой, независимой громкостью и 10-полосным эквалайзером.
+ * ПКМ по поверхности ставит бумбокс, Shift + ПКМ открывает его меню.
  */
-public final class BoomboxItem extends Item {
-    public BoomboxItem(Properties properties) {
-        super(properties.stacksTo(1));
+public final class BoomboxItem extends BlockItem {
+    public BoomboxItem(Block block, Properties properties) {
+        super(block, properties.stacksTo(1));
+    }
+
+    public static void ensureId(ItemStack stack) {
+        if (stack.getOrDefault(CustomDiscsMod.BOOMBOX_ID, "").isEmpty()) {
+            stack.set(CustomDiscsMod.BOOMBOX_ID, UUID.randomUUID().toString());
+        }
     }
 
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
+        if (!player.isShiftKeyDown()) return InteractionResultHolder.pass(stack);
         if (level.isClientSide) return InteractionResultHolder.success(stack);
         if (!(player instanceof ServerPlayer)) return InteractionResultHolder.pass(stack);
         if (!stack.is(CustomDiscsMod.BOOMBOX)) return InteractionResultHolder.pass(stack);
-        if (stack.getOrDefault(CustomDiscsMod.BOOMBOX_ID, "").isEmpty()) {
-            stack.set(CustomDiscsMod.BOOMBOX_ID, UUID.randomUUID().toString());
-        }
+        ensureId(stack);
         ServerPlayer serverPlayer = (ServerPlayer) player;
         serverPlayer.openMenu(new ExtendedScreenHandlerFactory<String>() {
             @Override
@@ -66,8 +72,15 @@ public final class BoomboxItem extends Item {
     @Override
     public InteractionResult useOn(UseOnContext ctx) {
         Player player = ctx.getPlayer();
-        return player == null ? InteractionResult.PASS
-            : use(ctx.getLevel(), player, ctx.getHand()).getResult();
+        if (player == null) return super.useOn(ctx);
+        if (player.isShiftKeyDown()) return use(ctx.getLevel(), player, ctx.getHand()).getResult();
+
+        InteractionResult result = place(new BlockPlaceContext(ctx));
+        if (result.consumesAction() && !ctx.getLevel().isClientSide && player.hasInfiniteMaterials()) {
+            // Transfer the item in creative too. Keeping a copy would duplicate the playback ID.
+            player.setItemInHand(ctx.getHand(), ItemStack.EMPTY);
+        }
+        return result;
     }
 
     @Override

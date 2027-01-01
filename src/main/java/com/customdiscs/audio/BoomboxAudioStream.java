@@ -1,5 +1,6 @@
 package com.customdiscs.audio;
 
+import com.customdiscs.network.DiscNetworking;
 import net.minecraft.client.sounds.AudioStream;
 
 import javax.sound.sampled.AudioFormat;
@@ -19,6 +20,7 @@ public final class BoomboxAudioStream implements AudioStream {
     private final TenBandEqualizer equalizer;
     private final Supplier<EqualizerState> stateSupplier;
     private final LiveAudioTransmitter transmitter;
+    private final int radius;
     private long appliedRevision = Long.MIN_VALUE;
     private boolean appliedEnabled;
     private volatile boolean paused;
@@ -37,7 +39,13 @@ public final class BoomboxAudioStream implements AudioStream {
 
     public BoomboxAudioStream(PcmAudioSource source, Supplier<EqualizerState> stateSupplier,
                               LiveAudioTransmitter transmitter) {
+        this(source, stateSupplier, transmitter, DiscNetworking.BOOMBOX_AUDIO_RADIUS);
+    }
+
+    public BoomboxAudioStream(PcmAudioSource source, Supplier<EqualizerState> stateSupplier,
+                              LiveAudioTransmitter transmitter, int radius) {
         this.source = source;
+        this.radius = radius;
         AudioFormat format = source.getFormat();
         this.equalizer = new TenBandEqualizer(
             Math.round(format.getSampleRate()), format.getChannels()
@@ -65,6 +73,7 @@ public final class BoomboxAudioStream implements AudioStream {
     }
 
     public boolean isWorldPositioned() { return worldPositioned; }
+    public int radius() { return radius; }
     public double worldX() { return worldX; }
     public double worldY() { return worldY; }
     public double worldZ() { return worldZ; }

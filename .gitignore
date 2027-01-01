@@ -1,19 +1,33 @@
-.gradle/
-build/
-run/
-dist/
-.references/
-.toolchain/
+# Gradle and local build tools
+/.gradle/
+/build/
+/dist/
+/.toolchain/
+*.jar
+!/gradle/wrapper/gradle-wrapper.jar
+
+# Local Minecraft data and account credentials
+/run/
+/logs/
+/crash-reports/
+/custom_discs_cache/
+/config/customdiscs/
+customdiscs_secrets.json
+
+# IDE, local references and loose files in the project root
+/.idea/
 *.iml
-.idea/
-*.png
-!src/main/resources/**/*.png
-extension/
-*.bat
-*.sh
-*.ps1
-*.zip
-logs/
-tools/AuthHelper/bin/
-tools/AuthHelper/obj/
-tools/AuthHelper/out/
+/.references/
+/extension/
+/*.png
+/*.zip
+Thumbs.db
+.DS_Store
+
+# Texture generators and native helper build outputs
+__pycache__/
+*.pyc
+/tools/AuthHelper/bin/
+/tools/AuthHelper/obj/
+/tools/AuthHelper/out/
+/tools/AuthHelper/AuthHelper.exe

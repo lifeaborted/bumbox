@@ -30,14 +30,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * - Источник (владелец бумбокса или запустивший онлайн-эфир на станции 2×2 с антенной)
  *   передаёт сжатые чанки IMA-ADPCM (~2 КБ / ~93 мс);
  * - Сервер хранит только короткий кольцевой буфер (2 последних чанка) в RAM и
- *   пересылает их ближайшим игрокам в радиусе 64 блоков;
+ *   пересылает их ближайшим игрокам в радиусе источника;
  * - Владелец потока исключается из получателей (нет эха).
  */
 public final class LiveAudioServerRelay {
-    private static final double AUDIO_RADIUS = 64.0;
-    private static final double AUDIO_STOP_RADIUS = 68.0;
-    private static final double AUDIO_RADIUS_SQ = AUDIO_RADIUS * AUDIO_RADIUS;
-    private static final double AUDIO_STOP_RADIUS_SQ = AUDIO_STOP_RADIUS * AUDIO_STOP_RADIUS;
     private static final double MAX_DROP_DIST_SQ = 96.0 * 96.0;
     private static final int RING_BUFFER_SIZE = 2;
     private static final long IDLE_TIMEOUT_TICKS = 200L;
@@ -55,6 +51,7 @@ public final class LiveAudioServerRelay {
         final BlockPos stationPos;
         final DiscTrackData data;
         final int sampleRate;
+        final int radius;
 
         boolean worldDropped;
         double x, y, z;
@@ -79,6 +76,7 @@ public final class LiveAudioServerRelay {
             this.stationPos = stationPos;
             this.data = data;
             this.sampleRate = sampleRate;
+            this.radius = DiscNetworking.liveAudioRadius(sourceType);
             this.worldDropped = worldDropped;
             this.x = x;
             this.y = y;
@@ -129,7 +127,7 @@ public final class LiveAudioServerRelay {
         BlockPos stationPos = payload.stationPos();
 
         if (payload.sourceType() == DiscNetworking.LIVE_SOURCE_STATION) {
-            if (stationPos == null || !owner.blockPosition().closerThan(stationPos, AUDIO_RADIUS)) {
+            if (stationPos == null || !owner.blockPosition().closerThan(stationPos, DiscNetworking.STATION_AUDIO_RADIUS)) {
                 return;
             }
             if (!(level.getBlockEntity(stationPos) instanceof RecordPlayerBlockEntity be) || !be.hasAntenna()) {
@@ -165,7 +163,7 @@ public final class LiveAudioServerRelay {
         DiscNetworking.LiveAudioStartS2C startPkt = stream.startPacket();
         for (ServerPlayer p : level.players()) {
             if (p.getUUID().equals(owner.getUUID())) continue;
-            if (stream.distSqTo(p) <= AUDIO_RADIUS_SQ) {
+            if (stream.distSqTo(p) <= stream.radius * stream.radius) {
                 stream.listeners.add(p.getUUID());
                 ServerPlayNetworking.send(p, startPkt);
             }
@@ -250,6 +248,20 @@ public final class LiveAudioServerRelay {
         }
     }
 
+    public static boolean toggleStationAt(ServerLevel level, BlockPos pos) {
+        for (ActiveStream stream : BY_OWNER.values()) {
+            if (stream.sourceType != DiscNetworking.LIVE_SOURCE_STATION
+                || !stream.dimension.equals(level.dimension()) || !pos.equals(stream.stationPos)) continue;
+            ServerPlayer owner = level.getServer().getPlayerList().getPlayer(stream.ownerUuid);
+            if (owner != null && !owner.hasDisconnected() && owner.serverLevel() == level
+                && ServerPlayNetworking.canSend(owner, DiscNetworking.StationToggleS2C.TYPE)) {
+                ServerPlayNetworking.send(owner, new DiscNetworking.StationToggleS2C(pos));
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static void stopStationAt(ServerLevel level, BlockPos pos) {
         if (level == null || pos == null) return;
         ResourceKey<Level> dim = level.dimension();
@@ -319,19 +331,20 @@ public final class LiveAudioServerRelay {
             }
 
             if (serverTick % 10L == 0L) {
+                int stopRadius = stream.radius + 4; // Hysteresis. OpenAL is already silent beyond radius.
                 Set<UUID> seenInLevel = new HashSet<>();
                 for (ServerPlayer p : level.players()) {
                     if (p.getUUID().equals(stream.ownerUuid)) continue;
                     seenInLevel.add(p.getUUID());
                     double dSq = stream.distSqTo(p);
-                    if (dSq <= AUDIO_RADIUS_SQ && stream.listeners.add(p.getUUID())) {
+                    if (dSq <= stream.radius * stream.radius && stream.listeners.add(p.getUUID())) {
                         ServerPlayNetworking.send(p, stream.startPacket());
                         for (BufferedChunk bc : stream.ring) {
                             ServerPlayNetworking.send(p, new DiscNetworking.LiveAudioChunkS2C(
                                 stream.relayId, bc.seq(), bc.adpcm()
                             ));
                         }
-                    } else if (dSq > AUDIO_STOP_RADIUS_SQ && stream.listeners.remove(p.getUUID())) {
+                    } else if (dSq > stopRadius * stopRadius && stream.listeners.remove(p.getUUID())) {
                         ServerPlayNetworking.send(p, new DiscNetworking.LiveAudioStopS2C(stream.relayId));
                     }
                 }

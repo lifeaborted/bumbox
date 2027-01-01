@@ -1,8 +1,0 @@
-{
-  "variants": {
-    "facing=north": { "model": "customdiscs:block/disc_recorder" },
-    "facing=south": { "model": "customdiscs:block/disc_recorder", "y": 180 },
-    "facing=west":  { "model": "customdiscs:block/disc_recorder", "y": 270 },
-    "facing=east":  { "model": "customdiscs:block/disc_recorder", "y": 90 }
-  }
-}

@@ -31,6 +31,7 @@ public abstract class ChannelMixin {
     @Shadow private int getState() { throw new AssertionError(); }
     @Shadow public abstract void pause();
     @Shadow public abstract void unpause();
+    @Shadow public abstract void play();
     @Shadow public abstract void stop();
     @Shadow public abstract boolean playing();
     @Shadow public abstract void setRelative(boolean relative);
@@ -71,8 +72,10 @@ public abstract class ChannelMixin {
                 this.pause();
             }
             ci.cancel();
-        } else if (this.getState() == AL10.AL_PAUSED) {
-            this.unpause();
+        } else {
+            int state = this.getState();
+            if (state == AL10.AL_PAUSED) this.unpause();
+            else if (state == AL10.AL_INITIAL) this.play();
         }
     }
 
@@ -101,7 +104,7 @@ public abstract class ChannelMixin {
     private void applySpatial(BoomboxAudioStream boombox) {
         if (boombox.isWorldPositioned()) {
             this.setRelative(false);
-            this.linearAttenuation(64.0f);
+            this.linearAttenuation(boombox.radius());
             this.setSelfPosition(new Vec3(boombox.worldX(), boombox.worldY(), boombox.worldZ()));
         } else {
             this.setRelative(true);

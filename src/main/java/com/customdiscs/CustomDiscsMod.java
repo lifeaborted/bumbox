@@ -1,6 +1,8 @@
 // src/main/java/com/customdiscs/CustomDiscsMod.java
 package com.customdiscs;
 
+import com.customdiscs.block.BoomboxBlock;
+import com.customdiscs.block.BoomboxBlockEntity;
 import com.customdiscs.block.DiscRecorderBlock;
 import com.customdiscs.block.DiscRecorderMenu;
 import com.customdiscs.block.RecordPlayerBlock;
@@ -24,6 +26,8 @@ import com.mojang.serialization.Codec;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
@@ -48,6 +52,7 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
@@ -130,9 +135,19 @@ public class CustomDiscsMod implements ModInitializer {
         new SimpleCraftingRecipeSerializer<>(AntennaUpgradeRecipe::new)
     );
 
+    public static final Block BOOMBOX_BLOCK = Registry.register(
+        BuiltInRegistries.BLOCK, id("boombox"),
+        new BoomboxBlock(BlockBehaviour.Properties.of().instabreak().sound(SoundType.METAL).noOcclusion())
+    );
+
     public static final Item BOOMBOX = Registry.register(
         BuiltInRegistries.ITEM, id("boombox"),
-        new BoomboxItem(new Item.Properties())
+        new BoomboxItem(BOOMBOX_BLOCK, new Item.Properties())
+    );
+
+    public static final BlockEntityType<BoomboxBlockEntity> BOOMBOX_BLOCK_ENTITY = Registry.register(
+        BuiltInRegistries.BLOCK_ENTITY_TYPE, id("boombox"),
+        BlockEntityType.Builder.of(BoomboxBlockEntity::new, BOOMBOX_BLOCK).build(null)
     );
 
     public static final DataComponentType<String> COVER_IMAGE = Registry.register(
@@ -231,14 +246,18 @@ public class CustomDiscsMod implements ModInitializer {
     public void onInitialize() {
         ModConfig.load();
         DiscNetworking.registerPayloads();
+        AttackBlockCallback.EVENT.register(BoomboxBlock::onAttack);
+        UseBlockCallback.EVENT.register(BoomboxBlock::onUseBlock);
 
-        ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.FUNCTIONAL_BLOCKS).register(e -> {
+        ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.REDSTONE_BLOCKS).register(e -> {
             e.accept(DISC_RECORDER_ITEM);
-            e.accept(BLANK_DISC);
             e.accept(BOOMBOX);
             e.accept(RECORD_PLAYER_ITEM);
             e.accept(RADIO_ANTENNA);
         });
+        ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.TOOLS_AND_UTILITIES).register(e ->
+            e.addAfter(Items.MUSIC_DISC_PIGSTEP, BLANK_DISC)
+        );
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, env) ->
             dispatcher.register(Commands.literal("customdiscs")

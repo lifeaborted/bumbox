@@ -174,20 +174,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
 
     private void onTogglePause() {
         if (isOnlineModeActive()) {
-            streamPaused = !streamPaused;
-            if (streamPaused) {
-                streamPausedSinceMs = System.currentTimeMillis();
-            } else if (streamPausedSinceMs > 0L) {
-                streamPausedAccumMs += Math.max(0L, System.currentTimeMillis() - streamPausedSinceMs);
-                streamPausedSinceMs = 0L;
-            }
-            streamSound.setPaused(streamPaused);
-            BlockPos pos = activeStationPos != null ? activeStationPos : menu.blockPos();
-            Vec3 center = RecordPlayerBlock.stationCenter(minecraft != null ? minecraft.level : null, pos);
-            LiveAudioClientManager.updateActiveTransmit(
-                true, center.x, center.y, center.z,
-                ClientBoomboxController.volume(), streamPaused
-            );
+            toggleOnlinePlayback(activeStationPos != null ? activeStationPos : menu.blockPos());
             return;
         }
         if (menu.discData() != null) {
@@ -198,6 +185,23 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         if (hasAntenna() && !favorites.isEmpty()) {
             playFavorite(activeFavIndex >= 0 ? activeFavIndex : 0);
         }
+    }
+
+    public static void toggleOnlinePlayback(BlockPos pos) {
+        if (streamSound == null || streamSound.isStopped()
+            || (activeStationPos != null && !activeStationPos.equals(pos))) return;
+        streamPaused = !streamPaused;
+        if (streamPaused) {
+            streamPausedSinceMs = System.currentTimeMillis();
+        } else if (streamPausedSinceMs > 0L) {
+            streamPausedAccumMs += Math.max(0L, System.currentTimeMillis() - streamPausedSinceMs);
+            streamPausedSinceMs = 0L;
+        }
+        streamSound.setPaused(streamPaused);
+        Vec3 center = RecordPlayerBlock.stationCenter(Minecraft.getInstance().level, pos);
+        LiveAudioClientManager.updateActiveTransmit(
+            true, center.x, center.y, center.z, ClientBoomboxController.volume(), streamPaused
+        );
     }
 
     private void onPrev() {
@@ -387,7 +391,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 stationPos, center, ready.data(), ClientBoomboxController.volume()
             );
             BoomboxSoundInstance nextSound = new BoomboxSoundInstance(
-                () -> ready.stream(), ClientBoomboxController::equalizer, tx
+                () -> ready.stream(), ClientBoomboxController::equalizer, tx, DiscNetworking.STATION_AUDIO_RADIUS
             );
             if (stationPos != null && !stationPos.equals(BlockPos.ZERO)) {
                 nextSound.setWorldPosition(center.x, center.y, center.z);

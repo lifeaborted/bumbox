@@ -7,7 +7,11 @@
   ],
   "client": [
     "ChannelMixin",
-    "AbstractContainerScreenMixin"
+    "AbstractContainerScreenMixin",
+    "PlayerModelMixin",
+    "ItemInHandLayerMixin",
+    "ItemInHandRendererMixin",
+    "MinecraftAttackMixin"
   ],
   "injectors": {
     "defaultRequire": 1

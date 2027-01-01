@@ -24,7 +24,13 @@ public final class DiscNetworking {
 
     public static final byte LIVE_SOURCE_BOOMBOX = 0;
     public static final byte LIVE_SOURCE_STATION = 1;
+    public static final int BOOMBOX_AUDIO_RADIUS = 16;
+    public static final int STATION_AUDIO_RADIUS = 64;
     public static final int LIVE_MAX_CHUNK_BYTES = 4096;
+
+    public static int liveAudioRadius(byte sourceType) {
+        return sourceType == LIVE_SOURCE_BOOMBOX ? BOOMBOX_AUDIO_RADIUS : STATION_AUDIO_RADIUS;
+    }
 
     public record UploadChunkC2S(String sha256, int index, int total, byte[] data) implements CustomPacketPayload {
         public static final Type<UploadChunkC2S> TYPE =
@@ -300,6 +306,23 @@ public final class DiscNetworking {
         @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
     }
 
+    public record BoomboxToggleS2C(String boomboxId) implements CustomPacketPayload {
+        public static final Type<BoomboxToggleS2C> TYPE = new Type<>(CustomDiscsMod.id("boombox_toggle"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, BoomboxToggleS2C> CODEC = StreamCodec.composite(
+            ByteBufCodecs.stringUtf8(64), BoomboxToggleS2C::boomboxId,
+            BoomboxToggleS2C::new
+        );
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
+    public record StationToggleS2C(BlockPos pos) implements CustomPacketPayload {
+        public static final Type<StationToggleS2C> TYPE = new Type<>(CustomDiscsMod.id("station_toggle"));
+        public static final StreamCodec<RegistryFriendlyByteBuf, StationToggleS2C> CODEC = StreamCodec.composite(
+            BlockPos.STREAM_CODEC, StationToggleS2C::pos, StationToggleS2C::new
+        );
+        @Override public Type<? extends CustomPacketPayload> type() { return TYPE; }
+    }
+
     private record QueuedSend(ServerPlayer player, DownloadChunkS2C payload) {}
     private static final Queue<QueuedSend> SEND_QUEUE = new ConcurrentLinkedQueue<>();
 
@@ -363,6 +386,8 @@ public final class DiscNetworking {
         PayloadTypeRegistry.playS2C().register(DownloadChunkS2C.TYPE, DownloadChunkS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(PlayDiscS2C.TYPE, PlayDiscS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(StopDiscS2C.TYPE, StopDiscS2C.CODEC);
+        PayloadTypeRegistry.playS2C().register(BoomboxToggleS2C.TYPE, BoomboxToggleS2C.CODEC);
+        PayloadTypeRegistry.playS2C().register(StationToggleS2C.TYPE, StationToggleS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(LiveAudioStartS2C.TYPE, LiveAudioStartS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(LiveAudioChunkS2C.TYPE, LiveAudioChunkS2C.CODEC);
         PayloadTypeRegistry.playS2C().register(LiveAudioUpdateS2C.TYPE, LiveAudioUpdateS2C.CODEC);

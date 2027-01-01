@@ -1,5 +1,12 @@
 package com.customdiscs.audio;
 
+import com.customdiscs.block.BoomboxBlockEntity;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.phys.Vec3;
+
 import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
@@ -244,17 +251,27 @@ public final class ClientBoomboxController {
         initialize();
         if (tracks == null || tracks.isEmpty()) return;
         List<DiscTrackData> normalized = List.copyOf(tracks);
-        if (session != null && samePlaylist(session.playlist, normalized)) {
-            boolean pause = !session.paused;
-            session.paused = pause;
-            session.sound.setPaused(pause);
-            LiveAudioClientManager.updateActiveTransmit(
-                session.sound.isWorldPositioned(), session.sound.targetX(), session.sound.targetY(), session.sound.targetZ(),
-                volume, pause
-            );
+        if (session != null && samePlaylist(session.playlist, normalized)
+            && (boomboxId == null || boomboxId.isEmpty() || boomboxId.equals(session.boomboxId))) {
+            togglePause();
             return;
         }
         startIndex(normalized, 0, boomboxId == null ? "" : boomboxId, null);
+    }
+
+    public static void toggleActivePlayback(String boomboxId) {
+        if (session != null && !boomboxId.isEmpty() && boomboxId.equals(session.boomboxId)) {
+            togglePause();
+        }
+    }
+
+    private static void togglePause() {
+        session.paused = !session.paused;
+        BoomboxSoundInstance sound = session.sound;
+        sound.setPaused(session.paused);
+        LiveAudioClientManager.updateActiveTransmit(
+            sound.isWorldPositioned(), sound.targetX(), sound.targetY(), sound.targetZ(), volume, session.paused
+        );
     }
 
     public static void playNext() {
@@ -468,6 +485,8 @@ public final class ClientBoomboxController {
             return BoomboxLocation.personal(id == null ? "" : id);
         }
         if (mc.level != null) {
+            BoomboxLocation placed = findPlacedBoombox(mc.level, player, boomboxId);
+            if (placed.found()) return placed;
             List<ItemEntity> dropped = mc.level.getEntitiesOfClass(
                 ItemEntity.class,
                 player.getBoundingBox().inflate(WORLD_SEARCH_RADIUS),
@@ -485,6 +504,30 @@ public final class ClientBoomboxController {
             if (best != null) {
                 String id = best.getItem().get(CustomDiscsMod.BOOMBOX_ID);
                 return BoomboxLocation.at(best.getX(), best.getY() + 0.25, best.getZ(), id == null ? "" : id);
+            }
+        }
+        return BoomboxLocation.MISSING;
+    }
+
+    private static BoomboxLocation findPlacedBoombox(ClientLevel level, Player player, String boomboxId) {
+        if (boomboxId == null || boomboxId.isEmpty()) return BoomboxLocation.MISSING;
+        int minX = SectionPos.posToSectionCoord(player.getX() - WORLD_SEARCH_RADIUS);
+        int maxX = SectionPos.posToSectionCoord(player.getX() + WORLD_SEARCH_RADIUS);
+        int minZ = SectionPos.posToSectionCoord(player.getZ() - WORLD_SEARCH_RADIUS);
+        int maxZ = SectionPos.posToSectionCoord(player.getZ() + WORLD_SEARCH_RADIUS);
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                LevelChunk chunk = level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
+                if (chunk == null) continue;
+                for (var entry : chunk.getBlockEntities().entrySet()) {
+                    if (entry.getValue() instanceof BoomboxBlockEntity boombox
+                        && !boombox.isRemoved() && boomboxId.equals(boombox.boomboxId())) {
+                        Vec3 position = Vec3.atBottomCenterOf(entry.getKey()).add(0, .35, 0);
+                        if (player.distanceToSqr(position) <= WORLD_SEARCH_RADIUS * WORLD_SEARCH_RADIUS) {
+                            return BoomboxLocation.at(position.x, position.y, position.z, boomboxId);
+                        }
+                    }
+                }
             }
         }
         return BoomboxLocation.MISSING;

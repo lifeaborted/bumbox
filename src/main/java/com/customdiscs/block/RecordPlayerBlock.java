@@ -1,12 +1,15 @@
 package com.customdiscs.block;
 
 import com.customdiscs.CustomDiscsMod;
+import com.customdiscs.network.DiscNetworking;
+import com.customdiscs.network.LiveAudioServerRelay;
 import com.mojang.serialization.MapCodec;
 import net.fabricmc.fabric.api.screenhandler.v1.ExtendedScreenHandlerFactory;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.StringRepresentable;
@@ -221,6 +224,14 @@ public final class RecordPlayerBlock extends BaseEntityBlock {
         if (part.upper) p = p.below();
         if (part.right) p = p.relative(leftDir(facing));
         return p;
+    }
+
+    public static void togglePlaybackFromAttack(ServerLevel level, BlockPos pos, BlockState state) {
+        BlockPos origin = originPos(pos, state);
+        if (level.getBlockEntity(origin) instanceof RecordPlayerBlockEntity station
+            && !LiveAudioServerRelay.toggleStationAt(level, origin)) {
+            station.handleControl(DiscNetworking.RecordPlayerControlC2S.ACTION_TOGGLE_PAUSE);
+        }
     }
 
     /** Точный геометрический центр 2×2 станции (ровно посередине между левым и правым динамиками). */

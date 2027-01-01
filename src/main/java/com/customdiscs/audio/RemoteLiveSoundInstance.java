@@ -20,13 +20,14 @@ import java.util.concurrent.CompletableFuture;
 /**
  * 3D-экземпляр звука для приёма живого потока другого игрока (станция 2×2 или бумбокс).
  * Оборачивает RemoteLiveAudioSource в BoomboxAudioStream без transmitter (нет петли ретрансляции),
- * автоматически получая 80 мс OpenAL-буферы, паузу и 64-блочное затухание через ChannelMixin.
+ * автоматически получая 80 мс OpenAL-буферы, паузу и пространственное затухание через ChannelMixin.
  */
 public final class RemoteLiveSoundInstance extends AbstractSoundInstance implements TickableSoundInstance {
     private static final ResourceLocation STREAM_ID =
         ResourceLocation.fromNamespaceAndPath(CustomDiscsMod.MOD_ID, "live_relay_stream");
 
     private final RemoteLiveAudioSource source;
+    private final int radius;
     private volatile BoomboxAudioStream decoded;
     private volatile boolean paused;
     private volatile boolean stopped;
@@ -34,9 +35,10 @@ public final class RemoteLiveSoundInstance extends AbstractSoundInstance impleme
 
     public RemoteLiveSoundInstance(RemoteLiveAudioSource source,
                                    double x, double y, double z,
-                                   float volume, boolean paused) {
+                                   float volume, boolean paused, int radius) {
         super(STREAM_ID, SoundSource.RECORDS, SoundInstance.createUnseededRandom());
         this.source = source;
+        this.radius = radius;
         this.x = x;
         this.y = y;
         this.z = z;
@@ -106,7 +108,7 @@ public final class RemoteLiveSoundInstance extends AbstractSoundInstance impleme
             Sound.Type.FILE,
             true,
             false,
-            64
+            radius
         );
         return new WeighedSoundEvents(STREAM_ID, null);
     }
@@ -116,7 +118,7 @@ public final class RemoteLiveSoundInstance extends AbstractSoundInstance impleme
                                                          boolean repeatInstantly) {
         return CompletableFuture.supplyAsync(() -> {
             source.awaitInitialBuffer(2500L);
-            BoomboxAudioStream stream = new BoomboxAudioStream(source, EqualizerState::defaults, null);
+            BoomboxAudioStream stream = new BoomboxAudioStream(source, EqualizerState::defaults, null, radius);
             stream.setSpatial(true, this.x, this.y, this.z);
             stream.setPaused(paused);
             this.decoded = stream;

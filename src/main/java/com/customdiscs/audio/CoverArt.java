@@ -19,6 +19,7 @@ import javax.imageio.stream.MemoryCacheImageOutputStream;
 public final class CoverArt {
     private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     public static final int SIDE = 64;
+    public static final int DEFAULT_LABEL_COLOR = 0xE0E0E0;
     public static final int MAX_HI_RES_SIDE = 1024;
     public static final int MAX_HI_RES_BYTES = 512 * 1024;
     private static final int HI_META_BYTES = 16; // int srcSide + int len + long HI_TAG
@@ -110,6 +111,36 @@ public final class CoverArt {
             }
         }
         return rgb;
+    }
+
+    /** Extracts the dominant color from the embedded thumbnail without loading the cover again. */
+    public static int labelColor(byte[] payload) {
+        int start = payload.length - SIZE;
+        if (start <= 0 || ByteBuffer.wrap(payload).getLong(payload.length - Long.BYTES) != TAG) {
+            return DEFAULT_LABEL_COLOR;
+        }
+
+        // Group nearby RGB values so JPEG noise does not split a single color into many candidates.
+        int[] counts = new int[4096];
+        int dominant = 0;
+        for (int i = start; i < payload.length - Long.BYTES; i += 3) {
+            int bin = colorBin(payload, i);
+            if (++counts[bin] > counts[dominant]) dominant = bin;
+        }
+        int red = 0, green = 0, blue = 0;
+        for (int i = start; i < payload.length - Long.BYTES; i += 3) {
+            if (colorBin(payload, i) == dominant) {
+                red += Byte.toUnsignedInt(payload[i]);
+                green += Byte.toUnsignedInt(payload[i + 1]);
+                blue += Byte.toUnsignedInt(payload[i + 2]);
+            }
+        }
+        int count = counts[dominant];
+        return (red / count << 16) | (green / count << 8) | blue / count;
+    }
+
+    private static int colorBin(byte[] rgb, int offset) {
+        return ((rgb[offset] & 0xF0) << 4) | (rgb[offset + 1] & 0xF0) | ((rgb[offset + 2] & 0xF0) >> 4);
     }
 
     public static byte[] attach(byte[] audio, String url) throws InterruptedException {

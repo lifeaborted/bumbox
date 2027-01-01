@@ -165,6 +165,7 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
                             prepared = PureJavaAudioDecoder.prepareRawForStorage(in, DiscTrackData.MAX_DURATION_SEC);
                         }
                         byte[] payload = CoverArt.attach(prepared.vkraBytes(), resolved.artwork());
+                        int labelColor = CoverArt.labelColor(payload);
 
                         String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
                         DiscCacheManager.clientCache().put(sha256, payload);
@@ -187,7 +188,7 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
 
                         boolean shouldAppend = appendMode || written > 0;
                         DiscTrackData data = new DiscTrackData(sha256, trackUrl, resolved.source(),
-                            resolved.artist(), resolved.title(), prepared.durationSec(), resolved.labelColor());
+                            resolved.artist(), resolved.title(), prepared.durationSec(), labelColor);
                         minecraft.execute(() -> ClientPlayNetworking.send(
                             new DiscNetworking.FinishRecordC2S(data, shouldAppend)
                         ));

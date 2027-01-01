@@ -88,7 +88,8 @@ public final class LiveAudioClientManager {
         stopRemote(payload.relayId());
         RemoteLiveAudioSource src = new RemoteLiveAudioSource(payload.sampleRate());
         RemoteLiveSoundInstance sound = new RemoteLiveSoundInstance(
-            src, payload.x(), payload.y(), payload.z(), payload.volume(), payload.paused()
+            src, payload.x(), payload.y(), payload.z(), payload.volume(), payload.paused(),
+            DiscNetworking.liveAudioRadius(payload.sourceType())
         );
         REMOTE.put(payload.relayId(), sound);
         Minecraft.getInstance().getSoundManager().play(sound);

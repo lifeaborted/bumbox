@@ -46,7 +46,7 @@ tasks.named('test') {
     }
 }
 
-// Проверка содержимого итогового remap-JAR: Makefile вызывает её через `check`.
+// Проверка содержимого итогового remap-JAR во время `check`.
 def remappedJar = tasks.named('remapJar').flatMap { it.archiveFile }
 def verificationReport = layout.buildDirectory.file('reports/verifyJar/result.txt')
 def verifyJar = tasks.register('verifyJar') {
@@ -73,7 +73,13 @@ def verifyJar = tasks.register('verifyJar') {
             'com/customdiscs/audio/BoomboxAudioStream.class',
             'com/customdiscs/audio/TenBandEqualizer.class',
             'assets/customdiscs/models/item/boombox.json',
-            'assets/customdiscs/textures/item/boombox.png',
+            'assets/customdiscs/textures/item/boombox_model.png',
+            'assets/customdiscs/models/item/blank_disc.json',
+            'assets/customdiscs/models/item/recorded_disc.json',
+            'assets/customdiscs/textures/item/blank_disc.png',
+            'assets/customdiscs/textures/item/recorded_disc_label.png',
+            'assets/customdiscs/blockstates/boombox.json',
+            'assets/customdiscs/models/block/boombox.json',
             'assets/customdiscs/models/block/record_player.json',
             'assets/customdiscs/models/block/record_player_lower_left.json',
             'assets/customdiscs/models/block/record_player_lower_right.json',
@@ -82,7 +88,6 @@ def verifyJar = tasks.register('verifyJar') {
             'assets/customdiscs/models/item/record_player.json',
             'assets/customdiscs/textures/block/record_player_front.png',
             'assets/customdiscs/textures/block/record_player_top.png',
-            'assets/customdiscs/textures/block/record_player_vinyl.png',
             'assets/customdiscs/bin/win-x64/AuthHelper.exe',
             'assets/customdiscs/lang/ru_ru.json',
             'assets/customdiscs/lang/en_us.json',

@@ -1,6 +1,7 @@
 package com.customdiscs.audio;
 
 import com.customdiscs.CustomDiscsMod;
+import com.customdiscs.network.DiscNetworking;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.resources.sounds.AbstractSoundInstance;
@@ -37,6 +38,7 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
     private final SourceFactory sourceFactory;
     private final Supplier<EqualizerState> stateSupplier;
     private final LiveAudioTransmitter transmitter;
+    private final int radius;
     private volatile BoomboxAudioStream decoded;
     private volatile boolean paused;
     private volatile boolean stopped;
@@ -61,10 +63,16 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
 
     public BoomboxSoundInstance(SourceFactory sourceFactory, Supplier<EqualizerState> stateSupplier,
                                 LiveAudioTransmitter transmitter) {
+        this(sourceFactory, stateSupplier, transmitter, DiscNetworking.BOOMBOX_AUDIO_RADIUS);
+    }
+
+    public BoomboxSoundInstance(SourceFactory sourceFactory, Supplier<EqualizerState> stateSupplier,
+                                LiveAudioTransmitter transmitter, int radius) {
         super(STREAM_ID, SoundSource.RECORDS, SoundInstance.createUnseededRandom());
         this.sourceFactory = sourceFactory;
         this.stateSupplier = stateSupplier;
         this.transmitter = transmitter;
+        this.radius = radius;
         this.x = 0.0;
         this.y = 0.0;
         this.z = 0.0;
@@ -164,7 +172,7 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
             Sound.Type.FILE,
             true,
             false,
-            64
+            radius
         );
         return new WeighedSoundEvents(STREAM_ID, null);
     }
@@ -179,7 +187,7 @@ public final class BoomboxSoundInstance extends AbstractSoundInstance implements
         return CompletableFuture.supplyAsync(() -> {
             try {
                 PcmAudioSource src = sourceFactory.open();
-                BoomboxAudioStream stream = new BoomboxAudioStream(src, stateSupplier, transmitter);
+                BoomboxAudioStream stream = new BoomboxAudioStream(src, stateSupplier, transmitter, radius);
                 stream.setSpatial(worldPositioned, this.x, this.y, this.z);
                 stream.setPaused(paused);
                 this.decoded = stream;

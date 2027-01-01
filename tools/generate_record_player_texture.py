@@ -257,41 +257,6 @@ def bottom_texture() -> list[list[tuple[int, int, int]]]:
     return img
 
 
-def vinyl_texture() -> list[list[tuple[int, int, int]]]:
-    img = canvas(64, 64, (24, 20, 18))
-    # Небольшая деревянная рамка-плинт с латунными винтами.
-    outline(img, 1, 1, 62, 62, (66, 45, 26), 1)
-    for sx, sy in ((4, 4), (59, 4), (4, 59), (59, 59)):
-        disc(img, sx, sy, 1.6, BRASS_DARK)
-        disc(img, sx, sy, 0.8, BRASS_HI)
-    cx = cy = 32.0
-    for y in range(64):
-        for x in range(64):
-            d = math.hypot(x + 0.5 - cx, y + 0.5 - cy)
-            if d <= 30.0:
-                if d > 29.1:
-                    img[y][x] = BRASS
-                elif d > 10.6:
-                    groove = 0.5 + 0.5 * math.sin(d * 4.35)
-                    glint = max(0.0, 1.0 - abs((x - 20) + (y - 20) * 0.35) / 19.0)
-                    glint *= 1.0 if y < 33 else 0.4
-                    base = 11 + groove * 10 + glint * 28
-                    img[y][x] = (clamp(base), clamp(base + 1), clamp(base + 4))
-                elif d > 9.6:
-                    img[y][x] = BRASS_HI
-                elif d > 3.0:
-                    angle = math.atan2(y - 32, x - 32)
-                    c = mix((38, 159, 155), (182, 118, 39), (math.sin(angle * 3) + 1) * 0.25)
-                    if d > 7.4:
-                        c = mix(c, (237, 214, 145), 0.45)
-                    img[y][x] = c
-                elif d > 1.1:
-                    img[y][x] = (20, 17, 15)
-                else:
-                    img[y][x] = (4, 4, 5)
-    return img
-
-
 def frame_texture() -> list[list[tuple[int, int, int]]]:
     img = wood(64, 64, 13)
     outline(img, 0, 0, 63, 63, (64, 39, 20), 2)
@@ -335,7 +300,6 @@ def main() -> None:
     save("record_player_side.png", side_texture())
     save("record_player_back.png", back_texture())
     save("record_player_bottom.png", bottom_texture())
-    save("record_player_vinyl.png", vinyl_texture())
     save("record_player_gold.png", brass(32, 32, 9))
     save("record_player_frame.png", frame_texture())
 

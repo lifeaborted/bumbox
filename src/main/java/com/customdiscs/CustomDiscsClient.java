@@ -3,12 +3,14 @@ package com.customdiscs;
 
 import com.customdiscs.audio.ClientAudioController;
 import com.customdiscs.audio.ClientBoomboxController;
+import com.customdiscs.audio.CoverArt;
 import com.customdiscs.audio.LiveAudioClientManager;
 import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.network.DiscNetworking;
 import com.customdiscs.ui.DiscRecorderScreen;
 import com.customdiscs.ui.BoomboxScreen;
+import com.customdiscs.ui.BoomboxRenderer;
 import com.customdiscs.ui.RecordPlayerCoverTextures;
 import com.customdiscs.ui.RecordPlayerRenderer;
 import com.customdiscs.ui.RecordPlayerScreen;
@@ -30,6 +32,7 @@ public class CustomDiscsClient implements ClientModInitializer {
             CustomDiscsMod.WALL_COVER, com.customdiscs.ui.WallCoverRenderer::new);
         BlockEntityRendererRegistry.register(
             CustomDiscsMod.RECORD_PLAYER_BLOCK_ENTITY, RecordPlayerRenderer::new);
+        BlockEntityRendererRegistry.register(CustomDiscsMod.BOOMBOX_BLOCK_ENTITY, BoomboxRenderer::new);
         MenuScreens.register(CustomDiscsMod.DISC_RECORDER_MENU, DiscRecorderScreen::new);
         MenuScreens.register(CustomDiscsMod.BOOMBOX_MENU, BoomboxScreen::new);
         MenuScreens.register(CustomDiscsMod.RECORD_PLAYER_MENU, RecordPlayerScreen::new);
@@ -41,7 +44,7 @@ public class CustomDiscsClient implements ClientModInitializer {
         ColorProviderRegistry.ITEM.register((stack, tintIndex) -> {
             if (tintIndex != 1) return 0xFFFFFFFF;
             DiscTrackData data = stack.get(CustomDiscsMod.DISC_TRACK_DATA);
-            return data != null ? (0xFF000000 | data.labelColor()) : 0xFFFFFFFF;
+            return 0xFF000000 | (data != null ? data.labelColor() & 0xFFFFFF : CoverArt.DEFAULT_LABEL_COLOR);
         }, CustomDiscsMod.RECORDED_DISC);
 
         ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.DownloadChunkS2C.TYPE, (payload, ctx) -> {
@@ -64,6 +67,12 @@ public class CustomDiscsClient implements ClientModInitializer {
         );
         ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.StopDiscS2C.TYPE, (payload, ctx) ->
             ctx.client().execute(() -> ClientAudioController.stop(payload.pos()))
+        );
+        ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.BoomboxToggleS2C.TYPE, (payload, ctx) ->
+            ctx.client().execute(() -> ClientBoomboxController.toggleActivePlayback(payload.boomboxId()))
+        );
+        ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.StationToggleS2C.TYPE, (payload, ctx) ->
+            ctx.client().execute(() -> RecordPlayerScreen.toggleOnlinePlayback(payload.pos()))
         );
         ClientPlayNetworking.registerGlobalReceiver(DiscNetworking.LiveAudioStartS2C.TYPE, (payload, ctx) ->
             ctx.client().execute(() -> LiveAudioClientManager.handleStart(payload))
