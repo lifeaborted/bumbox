@@ -10,8 +10,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
-import net.minecraft.world.SimpleMenuProvider;
+import net.fabricmc.fabric.api.screenhandler.v1.ExtendedScreenHandlerFactory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
@@ -38,14 +40,26 @@ public final class BoomboxItem extends Item {
         if (level.isClientSide) return InteractionResultHolder.success(stack);
         if (!(player instanceof ServerPlayer)) return InteractionResultHolder.pass(stack);
         if (!stack.is(CustomDiscsMod.BOOMBOX)) return InteractionResultHolder.pass(stack);
-        if (stack.get(CustomDiscsMod.BOOMBOX_ID) == null) {
+        if (stack.getOrDefault(CustomDiscsMod.BOOMBOX_ID, "").isEmpty()) {
             stack.set(CustomDiscsMod.BOOMBOX_ID, UUID.randomUUID().toString());
         }
         ServerPlayer serverPlayer = (ServerPlayer) player;
-        serverPlayer.openMenu(new SimpleMenuProvider(
-            (syncId, inventory, p) -> new BoomboxMenu(syncId, inventory, stack),
-            Component.translatable("container.customdiscs.boombox")
-        ));
+        serverPlayer.openMenu(new ExtendedScreenHandlerFactory<String>() {
+            @Override
+            public String getScreenOpeningData(ServerPlayer player) {
+                return stack.getOrDefault(CustomDiscsMod.BOOMBOX_ID, "");
+            }
+
+            @Override
+            public Component getDisplayName() {
+                return Component.translatable("container.customdiscs.boombox");
+            }
+
+            @Override
+            public AbstractContainerMenu createMenu(int syncId, Inventory inventory, Player player) {
+                return new BoomboxMenu(syncId, inventory, stack);
+            }
+        });
         return InteractionResultHolder.consume(stack);
     }
 

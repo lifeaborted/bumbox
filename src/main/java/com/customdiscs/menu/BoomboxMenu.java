@@ -5,7 +5,6 @@ import com.customdiscs.data.DiscTrackData;
 import com.customdiscs.item.AlbumCoverItem;
 import com.customdiscs.item.RecordedDiscItem;
 import net.minecraft.core.component.DataComponents;
-import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
@@ -37,29 +36,25 @@ public final class BoomboxMenu extends AbstractContainerMenu {
 
     private final Player owner;
     private final String boomboxId;
-    private ItemStack sourceStack;
-    private final Container container;
+    private final ItemStack sourceStack;
+    private final SimpleContainer container;
 
-    /** Конструктор, который вызывает MenuType на клиенте и сервере. */
-    public BoomboxMenu(int syncId, Inventory playerInventory) {
-        this(syncId, playerInventory, ItemStack.EMPTY);
+    /** Клиент получает ID открытого бумбокса, а содержимое слотов синхронизирует сервер. */
+    public BoomboxMenu(int syncId, Inventory playerInventory, String boomboxId) {
+        this(syncId, playerInventory, ItemStack.EMPTY, boomboxId);
     }
 
     /** Серверная сторона передаёт сюда реальный ItemStack из руки игрока. */
     public BoomboxMenu(int syncId, Inventory playerInventory, ItemStack sourceStack) {
+        this(syncId, playerInventory, sourceStack, sourceStack.getOrDefault(CustomDiscsMod.BOOMBOX_ID, ""));
+    }
+
+    private BoomboxMenu(int syncId, Inventory playerInventory, ItemStack sourceStack, String boomboxId) {
         super(CustomDiscsMod.BOOMBOX_MENU, syncId);
         this.owner = playerInventory.player;
-        this.sourceStack = sourceStack == null ? ItemStack.EMPTY : sourceStack;
-        String id = this.sourceStack.get(CustomDiscsMod.BOOMBOX_ID);
-        this.boomboxId = id == null ? "" : id;
-
-        this.container = new SimpleContainer(2) {
-            @Override
-            public void setChanged() {
-                super.setChanged();
-                persistToBoombox();
-            }
-        };
+        this.sourceStack = sourceStack;
+        this.boomboxId = boomboxId;
+        this.container = new SimpleContainer(2);
 
         // Восстановление слота пластинки/альбома
         ItemContainerContents saved = this.sourceStack.get(DataComponents.CONTAINER);
@@ -85,6 +80,9 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         if (Boolean.TRUE.equals(this.sourceStack.get(CustomDiscsMod.HAS_ANTENNA))) {
             this.container.setItem(ANTENNA_SLOT, new ItemStack(CustomDiscsMod.RADIO_ANTENNA));
         }
+
+        // Записываем изменения только после восстановления обоих слотов.
+        this.container.addListener(changed -> persistToBoombox());
 
         addSlot(new Slot(container, DISC_SLOT, DISC_X, DISC_Y) {
             @Override
@@ -204,10 +202,6 @@ public final class BoomboxMenu extends AbstractContainerMenu {
     }
 
     private ItemStack findCurrentStack() {
-        if (!sourceStack.isEmpty() && sourceStack.is(CustomDiscsMod.BOOMBOX)
-            && boomboxId.equals(sourceStack.get(CustomDiscsMod.BOOMBOX_ID))) {
-            return sourceStack;
-        }
         if (owner == null) return ItemStack.EMPTY;
         if (isSameBoombox(owner.containerMenu.getCarried())) {
             return owner.containerMenu.getCarried();
@@ -221,7 +215,7 @@ public final class BoomboxMenu extends AbstractContainerMenu {
         for (ItemStack candidate : owner.getInventory().armor) {
             if (isSameBoombox(candidate)) return candidate;
         }
-        return ItemStack.EMPTY;
+        return isSameBoombox(sourceStack) ? sourceStack : ItemStack.EMPTY;
     }
 
     private boolean isSameBoombox(ItemStack candidate) {

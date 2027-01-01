@@ -189,7 +189,7 @@ public class CustomDiscsMod implements ModInitializer {
 
     public static final MenuType<BoomboxMenu> BOOMBOX_MENU = Registry.register(
         BuiltInRegistries.MENU, id("boombox"),
-        new MenuType<>(BoomboxMenu::new, FeatureFlags.VANILLA_SET)
+        new ExtendedScreenHandlerType<>(BoomboxMenu::new, ByteBufCodecs.stringUtf8(64))
     );
 
     public static final Block RECORD_PLAYER_BLOCK = Registry.register(
