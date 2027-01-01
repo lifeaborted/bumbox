@@ -1,6 +1,7 @@
 // src/main/java/com/customdiscs/audio/ClientAudioController.java
 package com.customdiscs.audio;
 
+import com.customdiscs.CustomDiscsMod;
 import com.customdiscs.block.RecordPlayerBlock;
 import com.customdiscs.data.DiscCacheManager;
 import com.customdiscs.data.DiscTrackData;
@@ -45,7 +46,10 @@ public final class ClientAudioController {
     private static void startNow(BlockPos pos, DiscTrackData data, Path path, long tickOffset) {
         Minecraft mc = Minecraft.getInstance();
         Vec3 center = RecordPlayerBlock.stationCenter(mc.level, pos);
-        CustomDiscSoundInstance instance = new CustomDiscSoundInstance(center, path, tickOffset);
+        boolean station = mc.level != null && mc.level.getBlockState(pos).is(CustomDiscsMod.RECORD_PLAYER_BLOCK);
+        CustomDiscSoundInstance instance = station
+            ? new CustomDiscSoundInstance(center, path, tickOffset, ClientBoomboxController::volume)
+            : new CustomDiscSoundInstance(center, path, tickOffset);
         ACTIVE.put(pos, instance);
         mc.getSoundManager().play(instance);
         RadioHud.start(pos, data, instance, tickOffset);
@@ -56,6 +60,7 @@ public final class ClientAudioController {
         PENDING.values().removeIf(p -> p.pos().equals(pos));
         CustomDiscSoundInstance old = ACTIVE.remove(pos);
         if (old != null) {
+            old.markStopped();
             Minecraft.getInstance().getSoundManager().stop(old);
         }
     }
@@ -64,7 +69,10 @@ public final class ClientAudioController {
         RadioHud.clear();
         PENDING.clear();
         var sm = Minecraft.getInstance().getSoundManager();
-        ACTIVE.values().forEach(sm::stop);
+        ACTIVE.values().forEach(sound -> {
+            sound.markStopped();
+            sm.stop(sound);
+        });
         ACTIVE.clear();
     }
 }

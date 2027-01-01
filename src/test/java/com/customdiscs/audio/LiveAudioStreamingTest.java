@@ -5,6 +5,7 @@ import com.customdiscs.network.DiscNetworking;
 import com.customdiscs.services.WebViewAuthLauncher;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -16,10 +17,50 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class LiveAudioStreamingTest {
+
+    @Test
+    void recordPlayerDiscFollowsLocalVolumeWithoutCreatingAnotherSound(@TempDir Path tempDir) {
+        Path cache = tempDir.resolve("fixture.adpcm");
+        var volume = new AtomicReference<>(0.0);
+        var station = new CustomDiscSoundInstance(Vec3.ZERO, cache, 0L, volume::get);
+        assertEquals(0.0F, station.getVolume());
+        assertTrue(station.canStartSilent());
+
+        volume.set(0.4);
+        assertEquals(0.4F, station.getVolume());
+        volume.set(1.0);
+        assertEquals(1.0F, station.getVolume());
+
+        var jukebox = new CustomDiscSoundInstance(BlockPos.ZERO, cache, 0L);
+        volume.set(0.0);
+        assertEquals(1.0F, jukebox.getVolume());
+    }
+
+    @Test
+    void stoppedDiscDoesNotFeedItsChannelOrAffectItsReplacement(@TempDir Path tempDir) throws Exception {
+        int samples = ImaAdpcmCodec.SAMPLES_PER_BLOCK * 4;
+        Path cache = tempDir.resolve("fixture.adpcm");
+        Files.write(cache, ImaAdpcmCodec.encode(new short[samples], 44100));
+
+        var old = new CustomDiscSoundInstance(BlockPos.ZERO, cache, 0L);
+        var replacement = new CustomDiscSoundInstance(BlockPos.ZERO, cache, 0L);
+        try (var oldStream = old.openAudioStream().get(5, TimeUnit.SECONDS);
+             var newStream = replacement.openAudioStream().get(5, TimeUnit.SECONDS)) {
+            assertTrue(oldStream.read(512).hasRemaining());
+            old.markStopped();
+            assertFalse(old.canPlaySound());
+            assertTrue(old.decoded().isStopped());
+            assertFalse(oldStream.read(512).hasRemaining());
+            assertTrue(replacement.canPlaySound());
+            assertTrue(newStream.read(512).hasRemaining());
+        }
+    }
 
     @Test
     void adpcmBlockRoundtripAndStandaloneBlockDecode() {

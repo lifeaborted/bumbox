@@ -1,5 +1,6 @@
 package com.customdiscs.mixin;
 
+import com.customdiscs.audio.AdpcmAudioStream;
 import com.customdiscs.audio.BoomboxAudioStream;
 import com.mojang.blaze3d.audio.Channel;
 import net.minecraft.client.sounds.AudioStream;
@@ -8,6 +9,7 @@ import org.lwjgl.openal.AL10;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -29,6 +31,7 @@ public abstract class ChannelMixin {
     @Shadow private int getState() { throw new AssertionError(); }
     @Shadow public abstract void pause();
     @Shadow public abstract void unpause();
+    @Shadow public abstract void stop();
     @Shadow public abstract boolean playing();
     @Shadow public abstract void setRelative(boolean relative);
     @Shadow public abstract void disableAttenuation();
@@ -51,6 +54,11 @@ public abstract class ChannelMixin {
 
     @Inject(method = "updateStream", at = @At("HEAD"), cancellable = true)
     private void customdiscs$syncBoomboxState(CallbackInfo ci) {
+        if (customdiscs$isDiscStopped()) {
+            this.stop();
+            ci.cancel();
+            return;
+        }
         if (!(this.stream instanceof BoomboxAudioStream boombox)) return;
         if (!this.initialized.get()) {
             ci.cancel();
@@ -70,16 +78,24 @@ public abstract class ChannelMixin {
 
     @Inject(method = "unpause", at = @At("HEAD"), cancellable = true)
     private void customdiscs$blockUnpauseWhenPaused(CallbackInfo ci) {
-        if (this.stream instanceof BoomboxAudioStream boombox && boombox.isPaused()) {
+        if (customdiscs$isDiscStopped() || (stream instanceof BoomboxAudioStream boombox && boombox.isPaused())) {
             ci.cancel();
         }
     }
 
     @Inject(method = "play", at = @At("HEAD"), cancellable = true)
     private void customdiscs$blockPlayWhenPaused(CallbackInfo ci) {
-        if (this.stream instanceof BoomboxAudioStream boombox && boombox.isPaused()) {
+        if (customdiscs$isDiscStopped()) {
+            this.stop();
+            ci.cancel();
+        } else if (stream instanceof BoomboxAudioStream boombox && boombox.isPaused()) {
             ci.cancel();
         }
+    }
+
+    @Unique
+    private boolean customdiscs$isDiscStopped() {
+        return stream instanceof AdpcmAudioStream disc && disc.isStopped();
     }
 
     private void applySpatial(BoomboxAudioStream boombox) {

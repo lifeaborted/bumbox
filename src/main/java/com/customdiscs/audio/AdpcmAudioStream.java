@@ -10,10 +10,12 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
+import java.util.function.BooleanSupplier;
 
 public class AdpcmAudioStream implements PcmAudioSource {
     private final AudioFormat format;
     private final int totalSamples;
+    private final BooleanSupplier stopped;
     private int currentSample;
 
     // Режим VKRA: чистый 16-битный PCM, декодированный из исходного MP3/AAC без пережатия
@@ -31,6 +33,11 @@ public class AdpcmAudioStream implements PcmAudioSource {
     private final short[] pcmBlock;
 
     public AdpcmAudioStream(Path path, long startTicksOffset) throws IOException {
+        this(path, startTicksOffset, () -> false);
+    }
+
+    AdpcmAudioStream(Path path, long startTicksOffset, BooleanSupplier stopped) throws IOException {
+        this.stopped = stopped;
         RandomAccessFile raf = new RandomAccessFile(path.toFile(), "r");
         try {
             byte[] hdr = new byte[ImaAdpcmCodec.FILE_HEADER_BYTES];
@@ -99,9 +106,13 @@ public class AdpcmAudioStream implements PcmAudioSource {
         return format;
     }
 
+    public boolean isStopped() {
+        return stopped.getAsBoolean();
+    }
+
     @Override
     public ByteBuffer read(int size) throws IOException {
-        if (currentSample >= totalSamples) {
+        if (isStopped() || currentSample >= totalSamples) {
             return ByteBuffer.allocateDirect(0);
         }
 
