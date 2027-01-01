@@ -270,8 +270,9 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             || (isOnlinePlayingOnBoombox() && menu.hasAntenna() && boomboxFavorites.size() > 1);
 
         boolean bukkit = BukkitDeviceUi.active(menu);
+        boolean onlineOnBoombox = isOnlinePlayingOnBoombox();
         var state = BukkitDeviceUi.state(menu);
-        if (bukkit) {
+        if (bukkit && !onlineOnBoombox) {
             playing = state.getBoolean("customdiscs:playing");
             paused = state.getBoolean("customdiscs:paused");
             isCurrent = playing || paused;
@@ -283,7 +284,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             && !com.customdiscs.audio.BukkitRecordingClient.busy();
         prevButton.active = multi;
         nextButton.active = multi;
-        playButton.active = (hasDisc || activeOnline != null || state.getBoolean("customdiscs:broadcast")) && !pending;
+        playButton.active = (hasDisc || activeOnline != null || onlineOnBoombox || state.getBoolean("customdiscs:broadcast")) && !pending;
         if (pending) {
             playButton.setMessage(Component.translatable("gui.customdiscs.boombox.loading"));
         } else if (playing) {
@@ -294,7 +295,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
             playButton.setMessage(Component.translatable("gui.customdiscs.boombox.play"));
         }
         stopButton.active = isCurrent;
-        repeatButton.setMessage(Component.translatable((bukkit ? state.getBoolean("customdiscs:repeat") : ClientBoomboxController.repeat())
+        repeatButton.setMessage(Component.translatable(((bukkit && !onlineOnBoombox) ? state.getBoolean("customdiscs:repeat") : ClientBoomboxController.repeat())
             ? "gui.customdiscs.boombox.repeat.on" : "gui.customdiscs.boombox.repeat.off"));
         eqButton.setMessage(Component.translatable(eq.enabled()
             ? "gui.customdiscs.boombox.eq.on" : "gui.customdiscs.boombox.eq.off"));
@@ -386,13 +387,18 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
                 ? ClientBoomboxController.currentTrack()
                 : playlist.get(0));
         boolean bukkit = BukkitDeviceUi.active(menu);
+        boolean onlineOnBoombox = isOnlinePlayingOnBoombox();
         var state = BukkitDeviceUi.state(menu);
         int bukkitIndex = state.getInt("customdiscs:track_index");
-        if (bukkit && playlist.isEmpty()) data = null;
-        if (bukkit && bukkitIndex >= 0 && bukkitIndex < playlist.size()) data = playlist.get(bukkitIndex);
-        if (state.getBoolean("customdiscs:broadcast")) {
-            var air = com.customdiscs.item.BukkitMedia.tracks(state);
-            if (!air.isEmpty()) data = air.getFirst();
+        if (onlineOnBoombox) {
+            data = ClientBoomboxController.currentTrack();
+        } else {
+            if (bukkit && playlist.isEmpty()) data = null;
+            if (bukkit && bukkitIndex >= 0 && bukkitIndex < playlist.size()) data = playlist.get(bukkitIndex);
+            if (state.getBoolean("customdiscs:broadcast")) {
+                var air = com.customdiscs.item.BukkitMedia.tracks(state);
+                if (!air.isEmpty()) data = air.getFirst();
+            }
         }
         graphics.drawString(font, clip(title.getString(), 140), 14, 4, COLOR_TEXT, false);
         if (menu.hasAntenna()) {
@@ -427,10 +433,10 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         } else if (isCurrent && ClientBoomboxController.hasPending()) {
             status = Component.translatable("gui.customdiscs.boombox.status.loading").getString();
             statusColor = COLOR_WARN;
-        } else if ((bukkit ? state.getBoolean("customdiscs:paused") : isCurrent && ClientBoomboxController.isPaused(data))) {
+        } else if (((bukkit && !onlineOnBoombox) ? state.getBoolean("customdiscs:paused") : (isCurrent || onlineOnBoombox) && ClientBoomboxController.isPaused(data))) {
             status = Component.translatable("gui.customdiscs.boombox.status.paused").getString();
             statusColor = COLOR_WARN;
-        } else if ((bukkit ? state.getBoolean("customdiscs:playing") : isCurrent && ClientBoomboxController.isPlaying(data))) {
+        } else if (((bukkit && !onlineOnBoombox) ? state.getBoolean("customdiscs:playing") : (isCurrent || onlineOnBoombox) && ClientBoomboxController.isPlaying(data))) {
             status = Component.translatable("gui.customdiscs.boombox.status.playing").getString();
             statusColor = COLOR_ACCENT;
         }
@@ -440,11 +446,6 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
                 "gui.customdiscs.boombox.volume", Math.round(ClientBoomboxController.volume() * 100.0f)
             ).getString(), 204, 37, COLOR_MUTED, false);
         if (networkTab) {
-            if (bukkit) {
-                graphics.drawString(font, "Эфир слышен в радиусе 16 блоков.", NET_LIST_X + 4,
-                    NET_LIST_Y + 26, COLOR_MUTED, false);
-                return;
-            }
             graphics.drawString(font, clip(boomboxNetStatus, 102), 186, 69, COLOR_MUTED, false);
             if (boomboxFavorites.isEmpty()) {
                 graphics.drawString(font, clip("Нажмите VK / Янд / YT / SC для загрузки избранного", NET_LIST_W - 16),

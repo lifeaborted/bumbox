@@ -481,8 +481,7 @@ public final class ClientBoomboxController {
     ) {
         ItemStack match = findInInventory(player, boomboxId, playlist);
         if (!match.isEmpty()) {
-            String id = match.get(CustomDiscsMod.BOOMBOX_ID);
-            return BoomboxLocation.personal(id == null ? "" : id);
+            return BoomboxLocation.personal(extractBoomboxId(match));
         }
         if (mc.level != null) {
             BoomboxLocation placed = findPlacedBoombox(mc.level, player, boomboxId);
@@ -502,8 +501,7 @@ public final class ClientBoomboxController {
                 }
             }
             if (best != null) {
-                String id = best.getItem().get(CustomDiscsMod.BOOMBOX_ID);
-                return BoomboxLocation.at(best.getX(), best.getY() + 0.25, best.getZ(), id == null ? "" : id);
+                return BoomboxLocation.at(best.getX(), best.getY() + 0.25, best.getZ(), extractBoomboxId(best.getItem()));
             }
         }
         return BoomboxLocation.MISSING;
@@ -552,19 +550,30 @@ public final class ClientBoomboxController {
         return ItemStack.EMPTY;
     }
 
+    private static String extractBoomboxId(ItemStack stack) {
+        String id = stack.get(CustomDiscsMod.BOOMBOX_ID);
+        if (id != null && !id.isEmpty()) return id;
+        return com.customdiscs.item.BukkitCreativeItems.tags(stack).getString("customdiscs:device");
+    }
+
+    private static boolean hasBoomboxAntenna(ItemStack stack) {
+        if (Boolean.TRUE.equals(stack.get(CustomDiscsMod.HAS_ANTENNA))) return true;
+        return com.customdiscs.item.BukkitCreativeItems.tags(stack).getByte("customdiscs:antenna") != 0;
+    }
+
     private static boolean isMatchingBoombox(ItemStack stack, String boomboxId, List<DiscTrackData> playlist) {
-        if (stack.isEmpty() || !stack.is(CustomDiscsMod.BOOMBOX)) return false;
+        if (stack.isEmpty() || !com.customdiscs.item.BukkitCreativeItems.isBoombox(stack)) return false;
         // Онлайн-стриминг на бумбоксе требует наличия вставленной антенны
         if (!playlist.isEmpty() && playlist.get(0).sha256().startsWith("stream:")) {
-            if (!Boolean.TRUE.equals(stack.get(CustomDiscsMod.HAS_ANTENNA))) return false;
-            String storedId = stack.get(CustomDiscsMod.BOOMBOX_ID);
-            if (boomboxId != null && !boomboxId.isEmpty() && storedId != null && !storedId.isEmpty()) {
+            if (!hasBoomboxAntenna(stack)) return false;
+            String storedId = extractBoomboxId(stack);
+            if (boomboxId != null && !boomboxId.isEmpty() && !storedId.isEmpty()) {
                 return boomboxId.equals(storedId);
             }
             return true;
         }
-        String storedId = stack.get(CustomDiscsMod.BOOMBOX_ID);
-        if (boomboxId != null && !boomboxId.isEmpty() && storedId != null && !storedId.isEmpty()) {
+        String storedId = extractBoomboxId(stack);
+        if (boomboxId != null && !boomboxId.isEmpty() && !storedId.isEmpty()) {
             return boomboxId.equals(storedId);
         }
         List<DiscTrackData> storedPlaylist = stack.get(CustomDiscsMod.BOOMBOX_PLAYLIST);
