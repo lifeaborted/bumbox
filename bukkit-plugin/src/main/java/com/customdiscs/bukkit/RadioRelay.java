@@ -1,6 +1,7 @@
 package com.customdiscs.bukkit;
 
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -13,7 +14,9 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -31,9 +34,23 @@ final class RadioRelay implements PluginMessageListener, Listener {
     static final String UPDATE_OUT = "customdiscs:live_audio_update_s2c";
     static final String STOP_OUT = "customdiscs:live_audio_stop_s2c";
     static final Set<String> OUTGOING = Set.of(START_OUT, CHUNK_OUT, UPDATE_OUT, STOP_OUT);
-    private static final int CHUNK_BYTES = 2064;
-    private static final int RADIUS_SQUARED = 16 * 16;
+
+    private static final byte SOURCE_BOOMBOX = 0;
+    private static final byte SOURCE_STATION = 1;
+    private static final int BLOCK_BYTES = 516;
+    private static final int MAX_CHUNK_BYTES = 4096;
+    private static final int BOOMBOX_RADIUS = 16;
+    private static final int STATION_RADIUS = 64;
+    private static final double MAX_DROP_DIST_SQ = 96.0 * 96.0;
+    private static final int RING_SIZE = 2;
+
+    interface DeviceAccess {
+        boolean hasAntennaBoombox(Player player);
+        Location stationAudioCenter(World world, int x, int y, int z, Player requester);
+    }
+
     private final CustomDiscsPlugin plugin;
+    private DeviceAccess deviceAccess;
     private final Map<UUID, Stream> streams = new HashMap<>();
     private final Map<UUID, Long> lastStart = new HashMap<>();
     private int nextRelayId = 1;
@@ -41,6 +58,10 @@ final class RadioRelay implements PluginMessageListener, Listener {
 
     RadioRelay(CustomDiscsPlugin plugin) {
         this.plugin = plugin;
+    }
+
+    void setDeviceAccess(DeviceAccess deviceAccess) {
+        this.deviceAccess = deviceAccess;
     }
 
     void register() {
@@ -55,7 +76,7 @@ final class RadioRelay implements PluginMessageListener, Listener {
 
     @Override
     public void onPluginMessageReceived(String channel, Player player, byte[] bytes) {
-        if (channel.equals(CAPABILITY) || bytes.length > 4096 || !player.isOp()) return;
+        if (channel.equals(CAPABILITY) || bytes.length > 4096) return;
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
             int clientId = readVarInt(in);
             if (channel.equals(START_IN)) {
@@ -66,15 +87,7 @@ final class RadioRelay implements PluginMessageListener, Listener {
             if (stream == null || stream.clientId != clientId) return;
             switch (channel) {
                 case CHUNK_IN -> chunk(stream, in);
-                case UPDATE_IN -> {
-                    in.skipNBytes(25);
-                    float volume = in.readFloat();
-                    boolean paused = in.readBoolean();
-                    if (!Float.isFinite(volume) || in.available() != 0) return;
-                    if (stream.paused && !paused) stream.lastChunk = tick;
-                    stream.volume = Math.clamp(volume, 0f, 1f);
-                    stream.paused = paused;
-                }
+                case UPDATE_IN -> update(player, stream, in);
                 case STOP_IN -> {
                     if (in.available() == 0) stop(player.getUniqueId());
                 }
@@ -87,27 +100,108 @@ final class RadioRelay implements PluginMessageListener, Listener {
 
     private void start(Player player, int clientId, DataInputStream in) throws IOException {
         UUID owner = player.getUniqueId();
-        if (tick < lastStart.getOrDefault(owner, -20L) + 20 || in.readUnsignedByte() != 0) return;
-        in.skipNBytes(33); // Position fields are supplied by the server, not the sender.
+        if (tick < lastStart.getOrDefault(owner, -10L) + 10) return;
+
+        int sourceType = in.readUnsignedByte();
+        if (sourceType != SOURCE_BOOMBOX && sourceType != SOURCE_STATION) return;
+
+        long packedPos = in.readLong();
+        int bx = (int) (packedPos >> 38);
+        int bz = (int) ((packedPos << 26) >> 38);
+        int by = (int) ((packedPos << 52) >> 52);
+
+        boolean worldDropped = in.readBoolean();
+        double reqX = in.readDouble();
+        double reqY = in.readDouble();
+        double reqZ = in.readDouble();
         int sampleRate = readVarInt(in);
         float volume = in.readFloat();
         if (sampleRate < 8000 || sampleRate > 96000 || !Float.isFinite(volume)) return;
+
+        TrackMeta meta = readTrackMeta(in);
+        Location center;
+        int radius;
+        boolean dropped = false;
+
+        if (sourceType == SOURCE_STATION) {
+            center = deviceAccess != null ? deviceAccess.stationAudioCenter(player.getWorld(), bx, by, bz, player) : null;
+            if (center == null) return;
+            radius = STATION_RADIUS;
+            stopStationAt(player.getWorld(), center);
+        } else {
+            boolean allowed = player.isOp() || (deviceAccess != null && deviceAccess.hasAntennaBoombox(player));
+            if (!allowed) return;
+            radius = BOOMBOX_RADIUS;
+            Location playerLoc = player.getLocation().add(0, 1, 0);
+            if (worldDropped && isFinite(reqX, reqY, reqZ)) {
+                Location candidate = new Location(player.getWorld(), reqX, reqY, reqZ);
+                if (candidate.distanceSquared(playerLoc) <= MAX_DROP_DIST_SQ) {
+                    center = candidate;
+                    dropped = true;
+                } else {
+                    center = playerLoc;
+                }
+            } else {
+                center = playerLoc;
+            }
+        }
+
         lastStart.put(owner, tick);
         stop(owner);
-        Stream stream = new Stream(player, clientId, nextRelayId++, sampleRate, Math.clamp(volume, 0f, 1f), tick);
+        Stream stream = new Stream(
+            player, clientId, nextRelayId++, (byte) sourceType,
+            center, dropped, radius, sampleRate, Math.clamp(volume, 0f, 1f), meta, tick
+        );
         streams.put(owner, stream);
-        refresh(stream);
+        refresh(stream, false);
+    }
+
+    private void update(Player player, Stream stream, DataInputStream in) throws IOException {
+        boolean worldDropped = in.readBoolean();
+        double reqX = in.readDouble();
+        double reqY = in.readDouble();
+        double reqZ = in.readDouble();
+        float volume = in.readFloat();
+        boolean paused = in.readBoolean();
+        if (!Float.isFinite(volume) || in.available() != 0) return;
+
+        if (stream.paused && !paused) stream.lastChunk = tick;
+        stream.volume = Math.clamp(volume, 0f, 1f);
+        stream.paused = paused;
+
+        if (stream.sourceType == SOURCE_BOOMBOX) {
+            Location playerLoc = player.getLocation().add(0, 1, 0);
+            if (worldDropped && isFinite(reqX, reqY, reqZ)) {
+                Location candidate = new Location(player.getWorld(), reqX, reqY, reqZ);
+                if (candidate.distanceSquared(playerLoc) <= MAX_DROP_DIST_SQ) {
+                    stream.dropped = true;
+                    stream.center = candidate;
+                } else {
+                    stream.dropped = false;
+                    stream.center = playerLoc;
+                }
+            } else {
+                stream.dropped = false;
+                stream.center = playerLoc;
+            }
+        }
+        broadcastUpdate(stream);
     }
 
     private void chunk(Stream stream, DataInputStream in) throws IOException {
         int sequence = readVarInt(in);
         int size = readVarInt(in);
         if (stream.paused || stream.tokens == 0 || sequence <= stream.lastSequence
-            || size != CHUNK_BYTES || in.available() != size) return;
+            || size <= 0 || size > MAX_CHUNK_BYTES || (size % BLOCK_BYTES) != 0
+            || in.available() != size) return;
         byte[] audio = in.readNBytes(size);
         stream.tokens--;
         stream.lastSequence = sequence;
         stream.lastChunk = tick;
+
+        while (stream.ring.size() >= RING_SIZE) stream.ring.pollFirst();
+        stream.ring.addLast(new BufferedChunk(sequence, audio));
+
         broadcast(stream, CHUNK_OUT, packet(out -> {
             writeVarInt(out, stream.relayId);
             writeVarInt(out, sequence);
@@ -119,51 +213,76 @@ final class RadioRelay implements PluginMessageListener, Listener {
     private void tick() {
         tick++;
         for (Stream stream : new ArrayList<>(streams.values())) {
-            if (stream.owner.getWorld() != stream.world || !stream.owner.isOp()
+            if (!stream.owner.isOnline() || stream.owner.getWorld() != stream.world
                 || (!stream.paused && tick - stream.lastChunk > 200)) {
                 stop(stream.owner.getUniqueId());
                 continue;
             }
             stream.tokens = Math.min(16, stream.tokens + 2);
-            if (tick % 4 == 0) refresh(stream);
+            if (tick % 4 == 0) refresh(stream, true);
         }
     }
 
-    private void refresh(Stream stream) {
-        Location center = stream.owner.getLocation().add(0, 1, 0);
+    private void refresh(Stream stream, boolean sendUpdate) {
+        if (stream.sourceType == SOURCE_BOOMBOX && !stream.dropped) {
+            stream.center = stream.owner.getLocation().add(0, 1, 0);
+        }
+        Location center = stream.center;
+        double radiusSq = (double) stream.radius * stream.radius;
         Set<Player> nearby = new HashSet<>();
         for (Player listener : center.getWorld().getPlayers()) {
             if (listener == stream.owner || !listener.getListeningPluginChannels().containsAll(OUTGOING)
-                || listener.getLocation().add(0, 1, 0).distanceSquared(center) > RADIUS_SQUARED) continue;
+                || listener.getLocation().add(0, 1, 0).distanceSquared(center) > radiusSq) continue;
             nearby.add(listener);
             if (!stream.listeners.contains(listener)) {
                 listener.sendPluginMessage(plugin, START_OUT, packet(out -> {
                     writeVarInt(out, stream.relayId);
-                    out.writeByte(0);
+                    out.writeByte(stream.sourceType);
                     writePosition(out, center);
                     writeVarInt(out, stream.sampleRate);
                     out.writeFloat(stream.volume);
                     out.writeBoolean(stream.paused);
-                    writeString(out, "");
-                    writeString(out, "");
-                    writeString(out, "local");
-                    writeString(out, stream.owner.getName());
-                    writeString(out, "Custom Discs Radio");
-                    writeVarInt(out, 0);
-                    out.writeInt(0xE0E0E0);
+                    writeString(out, stream.meta.sha256());
+                    writeString(out, stream.meta.sourceUrl());
+                    writeString(out, stream.meta.source());
+                    writeString(out, stream.meta.artist());
+                    writeString(out, stream.meta.title());
+                    writeVarInt(out, stream.meta.durationSec());
+                    out.writeInt(stream.meta.labelColor());
                 }));
+                for (BufferedChunk bc : stream.ring) {
+                    listener.sendPluginMessage(plugin, CHUNK_OUT, packet(out -> {
+                        writeVarInt(out, stream.relayId);
+                        writeVarInt(out, bc.seq());
+                        writeVarInt(out, bc.audio().length);
+                        out.write(bc.audio());
+                    }));
+                }
             }
         }
         for (Player listener : stream.listeners) {
             if (!nearby.contains(listener)) sendStop(listener, stream);
         }
         stream.listeners = nearby;
+        if (sendUpdate) broadcastUpdate(stream);
+    }
+
+    private void broadcastUpdate(Stream stream) {
         broadcast(stream, UPDATE_OUT, packet(out -> {
             writeVarInt(out, stream.relayId);
-            writePosition(out, center);
+            writePosition(out, stream.center);
             out.writeFloat(stream.volume);
             out.writeBoolean(stream.paused);
         }));
+    }
+
+    private void stopStationAt(World world, Location center) {
+        for (Stream s : new ArrayList<>(streams.values())) {
+            if (s.sourceType == SOURCE_STATION && s.world == world
+                && s.center.distanceSquared(center) < 1.0) {
+                stop(s.owner.getUniqueId());
+            }
+        }
     }
 
     @EventHandler
@@ -196,6 +315,25 @@ final class RadioRelay implements PluginMessageListener, Listener {
         }
     }
 
+    private static TrackMeta readTrackMeta(DataInputStream in) throws IOException {
+        if (in.available() <= 0) {
+            return new TrackMeta("", "", "local", "", "Custom Discs Radio", 0, 0xE0E0E0);
+        }
+        String sha256 = readString(in, 128);
+        String sourceUrl = readString(in, 512);
+        String source = readString(in, 32);
+        String artist = readString(in, 128);
+        String title = readString(in, 128);
+        int durationSec = Math.max(0, Math.min(36000, readVarInt(in)));
+        int labelColor = in.readInt();
+        return new TrackMeta(sha256, sourceUrl, source.isBlank() ? "online" : source,
+            artist, title.isBlank() ? "Custom Discs Radio" : title, durationSec, labelColor);
+    }
+
+    private static boolean isFinite(double x, double y, double z) {
+        return Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z);
+    }
+
     static void writePosition(DataOutputStream out, Location position) throws IOException {
         out.writeDouble(position.getX());
         out.writeDouble(position.getY());
@@ -221,8 +359,18 @@ final class RadioRelay implements PluginMessageListener, Listener {
         out.writeByte(value);
     }
 
+    private static String readString(DataInputStream in, int maxBytes) throws IOException {
+        int len = readVarInt(in);
+        if (len < 0 || len > 1024 || in.available() < len) {
+            throw new IOException("Invalid string length");
+        }
+        byte[] bytes = in.readNBytes(len);
+        String s = new String(bytes, StandardCharsets.UTF_8);
+        return s.length() > maxBytes ? s.substring(0, maxBytes) : s;
+    }
+
     static void writeString(DataOutputStream out, String value) throws IOException {
-        byte[] encoded = value.getBytes(StandardCharsets.UTF_8);
+        byte[] encoded = (value == null ? "" : value).getBytes(StandardCharsets.UTF_8);
         writeVarInt(out, encoded.length);
         out.write(encoded);
     }
@@ -242,26 +390,45 @@ final class RadioRelay implements PluginMessageListener, Listener {
         void write(DataOutputStream out) throws IOException;
     }
 
+    private record TrackMeta(
+        String sha256, String sourceUrl, String source,
+        String artist, String title, int durationSec, int labelColor
+    ) {}
+
+    private record BufferedChunk(int seq, byte[] audio) {}
+
     private static final class Stream {
         final Player owner;
-        final org.bukkit.World world;
+        final World world;
         final int clientId;
         final int relayId;
+        final byte sourceType;
+        final int radius;
         final int sampleRate;
+        final TrackMeta meta;
+        Location center;
+        boolean dropped;
         Set<Player> listeners = new HashSet<>();
+        final Deque<BufferedChunk> ring = new ArrayDeque<>(RING_SIZE);
         long lastChunk;
         int lastSequence = -1;
         int tokens = 16;
         float volume;
         boolean paused;
 
-        Stream(Player owner, int clientId, int relayId, int sampleRate, float volume, long tick) {
+        Stream(Player owner, int clientId, int relayId, byte sourceType, Location center,
+               boolean dropped, int radius, int sampleRate, float volume, TrackMeta meta, long tick) {
             this.owner = owner;
             this.world = owner.getWorld();
             this.clientId = clientId;
             this.relayId = relayId;
+            this.sourceType = sourceType;
+            this.center = center;
+            this.dropped = dropped;
+            this.radius = radius;
             this.sampleRate = sampleRate;
             this.volume = volume;
+            this.meta = meta;
             this.lastChunk = tick;
         }
     }

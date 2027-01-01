@@ -142,17 +142,30 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         return be != null && be.hasAntenna();
     }
 
+    private BlockPos resolvedStationPos() {
+        if (BukkitDeviceUi.active(menu)) {
+            var state = BukkitDeviceUi.state(menu);
+            if (state.contains("customdiscs:station_x")) {
+                return new BlockPos(
+                    state.getInt("customdiscs:station_x"),
+                    state.getInt("customdiscs:station_y"),
+                    state.getInt("customdiscs:station_z")
+                );
+            }
+        }
+        return menu.blockPos();
+    }
+
     private boolean isOnlineModeActive() {
-        return !BukkitDeviceUi.active(menu) && streamSound != null && !streamSound.isStopped();
+        return streamSound != null && !streamSound.isStopped();
     }
 
     private List<TrackProviders.FavoriteTrack> visibleFavorites() {
-        if (BukkitDeviceUi.active(menu)) return catalog;
         return hasAntenna() ? favorites : List.of();
     }
 
     private boolean showingFavorites() {
-        return BukkitDeviceUi.active(menu) ? catalogService != null && hasAntenna() : !visibleFavorites().isEmpty();
+        return hasAntenna() && !favorites.isEmpty();
     }
 
     private int currentListSize() {
@@ -226,10 +239,6 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
 
     private void selectService(String service) {
         if (!hasAntenna()) return;
-        if (BukkitDeviceUi.active(menu)) {
-            openCatalog(service);
-            return;
-        }
         activeService = service;
         loadFavorites();
     }
@@ -266,11 +275,11 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     }
 
     private void onTogglePause() {
-        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PLAY)) return;
         if (isOnlineModeActive()) {
-            toggleOnlinePlayback(activeStationPos != null ? activeStationPos : menu.blockPos());
+            toggleOnlinePlayback(activeStationPos != null ? activeStationPos : resolvedStationPos());
             return;
         }
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PLAY)) return;
         if (menu.discData() != null) {
             stopStationStream();
             sendBlockControl(DiscNetworking.RecordPlayerControlC2S.ACTION_TOGGLE_PAUSE);
@@ -299,9 +308,10 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     }
 
     private void onPrev() {
-        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PREV)) return;
         if (isOnlineModeActive()) {
             playAdjacentOnline(-1);
+        } else if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PREV)) {
+            return;
         } else if (menu.discData() != null) {
             stopStationStream();
             sendBlockControl(DiscNetworking.RecordPlayerControlC2S.ACTION_PREV);
@@ -309,9 +319,10 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     }
 
     private void onNext() {
-        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.NEXT)) return;
         if (isOnlineModeActive()) {
             playAdjacentOnline(1);
+        } else if (BukkitDeviceUi.send(menu, BukkitDeviceUi.NEXT)) {
+            return;
         } else if (menu.discData() != null) {
             stopStationStream();
             sendBlockControl(DiscNetworking.RecordPlayerControlC2S.ACTION_NEXT);
@@ -319,14 +330,14 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     }
 
     private void onToggleShuffle() {
-        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.SHUFFLE)) return;
         shuffle = !shuffle;
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.SHUFFLE)) return;
         sendBlockControl(DiscNetworking.RecordPlayerControlC2S.ACTION_TOGGLE_SHUFFLE);
     }
 
     private void onToggleRepeat() {
-        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.REPEAT)) return;
         ClientBoomboxController.toggleRepeat();
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.REPEAT)) return;
         sendBlockControl(DiscNetworking.RecordPlayerControlC2S.ACTION_TOGGLE_REPEAT);
     }
 
@@ -348,7 +359,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         if (!hasAntenna()) return;
         sendBlockControl(DiscNetworking.RecordPlayerControlC2S.ACTION_STOP);
         ClientBoomboxController.stopActive();
-        startFavoriteStatic(index, menu.blockPos());
+        startFavoriteStatic(index, resolvedStationPos());
     }
 
     public static void stopStationStream() {
@@ -598,11 +609,10 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
         RecordPlayerBlockEntity be = blockEntity();
         boolean bukkit = BukkitDeviceUi.active(menu);
-        boolean antenna = hasAntenna() && !bukkit;
+        boolean antenna = hasAntenna();
 
         g.drawString(font, clip(title.getString(), 180), 12, 5, ModUiTheme.TEXT, false);
-        String badge = bukkit ? (hasAntenna() ? "✦ Антенна установлена" : "Локальные записи")
-            : antenna ? "✦ Антенна (онлайн)" : "Оффлайн (вставьте антенну)";
+        String badge = antenna ? "✦ Антенна (онлайн)" : "Оффлайн (вставьте антенну)";
         g.drawString(font, badge, imageWidth - 8 - font.width(badge), 5,
             antenna ? ModUiTheme.ACCENT : ModUiTheme.MUTED, false);
 
@@ -758,16 +768,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 applyScrollFromMouse(mouseY);
                 return true;
             }
-            if (BukkitDeviceUi.active(menu) && rx >= LIST_X && rx < SCROLLBAR_X - 2
-                && ry >= LIST_Y && ry < LIST_Y + LIST_H) {
-                int index = scrollOffset + (int) ((ry - LIST_Y) / LIST_ROW_H);
-                if (showingFavorites()) {
-                    if (index < catalog.size()) openCatalogTrack(catalog.get(index));
-                    return true;
-                }
-                if (index < menu.playlist().size()) return BukkitDeviceUi.send(menu, BukkitDeviceUi.SELECT, index);
-            }
-            if (!BukkitDeviceUi.active(menu) && hasAntenna() && !favorites.isEmpty()
+        if (hasAntenna() && !favorites.isEmpty()
                 && rx >= LIST_X && rx < SCROLLBAR_X - 2
                 && ry >= LIST_Y && ry < LIST_Y + LIST_H) {
                 int row = (int) ((ry - LIST_Y) / LIST_ROW_H);
@@ -776,6 +777,11 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                     playFavorite(idx);
                     return true;
                 }
+            }
+            if (BukkitDeviceUi.active(menu) && rx >= LIST_X && rx < SCROLLBAR_X - 2
+                && ry >= LIST_Y && ry < LIST_Y + LIST_H) {
+                int index = scrollOffset + (int) ((ry - LIST_Y) / LIST_ROW_H);
+                if (index < menu.playlist().size()) return BukkitDeviceUi.send(menu, BukkitDeviceUi.SELECT, index);
             }
         }
         return super.mouseClicked(mouseX, mouseY, button);

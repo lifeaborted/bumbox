@@ -149,9 +149,9 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         if (eqButton != null) eqButton.visible = !showNet;
         if (presetButton != null) presetButton.visible = !showNet;
         if (resetButton != null) resetButton.visible = !showNet;
-        boolean serviceButtons = showNet && !BukkitDeviceUi.active(menu);
-        if (antennaFile != null) antennaFile.visible = showNet;
-        if (airButton != null) airButton.visible = showNet;
+        boolean serviceButtons = showNet;
+        if (antennaFile != null) antennaFile.visible = false;
+        if (airButton != null) airButton.visible = false;
         if (netVkBtn != null) netVkBtn.visible = serviceButtons;
         if (netYaBtn != null) netYaBtn.visible = serviceButtons;
         if (netYtBtn != null) netYtBtn.visible = serviceButtons;
@@ -182,32 +182,35 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
     }
 
     private boolean isOnlinePlayingOnBoombox() {
-        if (BukkitDeviceUi.active(menu)) return false;
         DiscTrackData cur = ClientBoomboxController.currentTrack();
         return cur != null && cur.sha256().startsWith("stream:");
     }
 
     private void onPrev() {
-        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PREV)) return;
         if (isOnlinePlayingOnBoombox() && menu.hasAntenna() && !boomboxFavorites.isEmpty()) {
             int cur = boomboxFavIndex < 0 ? 0 : boomboxFavIndex;
             streamFavoriteOnBoombox((cur - 1 + boomboxFavorites.size()) % boomboxFavorites.size());
             return;
         }
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PREV)) return;
         ClientBoomboxController.playPrev();
     }
 
     private void onNext() {
-        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.NEXT)) return;
         if (isOnlinePlayingOnBoombox() && menu.hasAntenna() && !boomboxFavorites.isEmpty()) {
             int cur = boomboxFavIndex < 0 ? 0 : boomboxFavIndex;
             streamFavoriteOnBoombox((cur + 1) % boomboxFavorites.size());
             return;
         }
+        if (BukkitDeviceUi.send(menu, BukkitDeviceUi.NEXT)) return;
         ClientBoomboxController.playNext();
     }
 
     private void onPlay() {
+        if (isOnlinePlayingOnBoombox() && ClientBoomboxController.currentTrack() != null) {
+            ClientBoomboxController.togglePlayback(List.of(ClientBoomboxController.currentTrack()), menu.boomboxId());
+            return;
+        }
         if (BukkitDeviceUi.send(menu, BukkitDeviceUi.PLAY)) return;
         List<DiscTrackData> playlist = menu.playlist();
         if (!playlist.isEmpty()) {
@@ -552,7 +555,7 @@ public final class BoomboxScreen extends AbstractContainerScreen<BoomboxMenu> {
         if (button == 0) {
             double rx = mouseX - leftPos;
             double ry = mouseY - topPos;
-            if (networkTab && menu.hasAntenna() && !BukkitDeviceUi.active(menu)) {
+            if (networkTab && menu.hasAntenna()) {
                 if (boomboxFavorites.size() > NET_VISIBLE_ROWS
                     && rx >= NET_SCROLL_X - 2 && rx <= NET_SCROLL_X + NET_SCROLL_W + 2
                     && ry >= NET_LIST_Y && ry <= NET_LIST_Y + NET_LIST_H) {

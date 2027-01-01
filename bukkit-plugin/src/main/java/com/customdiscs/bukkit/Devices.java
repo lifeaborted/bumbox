@@ -52,7 +52,7 @@ import java.util.function.Supplier;
 
 import static com.customdiscs.bukkit.DeviceItems.Kind;
 
-final class Devices implements Listener {
+final class Devices implements Listener, RadioRelay.DeviceAccess {
     private final CustomDiscsPlugin plugin;
     private final DeviceItems items;
     private final RecordingStore recordings;
@@ -405,6 +405,11 @@ final class Devices implements Listener {
             data.set(key("panel_most"), PersistentDataType.LONG, menu.token.getMostSignificantBits());
             data.set(key("panel_least"), PersistentDataType.LONG, menu.token.getLeastSignificantBits());
             writeState(state.data, data, menu.device.id);
+            if (menu.device.kind == Kind.PLAYER && menu.device.position != null) {
+                data.set(key("station_x"), PersistentDataType.INTEGER, menu.device.position.getBlockX());
+                data.set(key("station_y"), PersistentDataType.INTEGER, menu.device.position.getBlockY());
+                data.set(key("station_z"), PersistentDataType.INTEGER, menu.device.position.getBlockZ());
+            }
             marker.setItemMeta(meta);
             setIfDifferent(inventory, PANEL_STATE, marker);
             return;
@@ -772,6 +777,44 @@ final class Devices implements Listener {
         if (source.has(items.shuffle, PersistentDataType.BYTE)) target.set(items.shuffle, PersistentDataType.BYTE, (byte) 1);
         if (source.has(items.repeat, PersistentDataType.BYTE)) target.set(items.repeat, PersistentDataType.BYTE, (byte) 1);
         if (enabled(source)) target.set(items.antenna, PersistentDataType.BYTE, (byte) 1);
+    }
+
+    @Override
+    public boolean hasAntennaBoombox(Player player) {
+        if (player == null) return false;
+        for (ItemStack stack : player.getInventory().getContents()) {
+            if (items.kind(stack) == Kind.BOOMBOX && enabled(items.data(stack))) {
+                return true;
+            }
+        }
+        for (BoomboxSource s : boomboxSources.values()) {
+            if (s.carrier == player && s.state() != null && enabled(s.state().data)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public Location stationAudioCenter(org.bukkit.World world, int x, int y, int z, Player requester) {
+        if (world == null || requester == null) return null;
+        Location loc = new Location(world, x, y, z);
+        if (!chunkLoaded(loc)) return null;
+        if (requester.getWorld() != world || requester.getLocation().distanceSquared(loc) > 64.0 * 64.0) {
+            return null;
+        }
+        TileState origin = origin(tile(loc.getBlock()));
+        if (origin == null) return null;
+        var data = origin.getPersistentDataContainer();
+        if (items.kind(data) != Kind.PLAYER || !enabled(data)) return null;
+        int rotation = data.getOrDefault(items.rotation, PersistentDataType.INTEGER, 0);
+        Block right = stationPart(origin.getBlock(), rotation, 1);
+        return new Location(
+            world,
+            (origin.getX() + right.getX()) * 0.5 + 0.5,
+            origin.getY() + 0.75,
+            (origin.getZ() + right.getZ()) * 0.5 + 0.5
+        );
     }
 
     private void displayState(TileState tile, PersistentDataContainer target) {
