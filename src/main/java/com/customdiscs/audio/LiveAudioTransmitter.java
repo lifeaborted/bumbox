@@ -23,6 +23,8 @@ public final class LiveAudioTransmitter {
     private static final int MAX_OUTBOX_CHUNKS = 64;
 
     private final int streamId;
+    private BukkitStationState.Queue stationQueue;
+    private BukkitBoomboxSource.Bind boomboxBinding;
     private final byte sourceType;
     private final BlockPos stationPos;
     private final DiscTrackData data;
@@ -73,13 +75,24 @@ public final class LiveAudioTransmitter {
         return stopped.get();
     }
 
+    public synchronized void setStationQueue(BukkitStationState.Queue queue) {
+        stationQueue = queue;
+    }
+
+    synchronized boolean bindBukkitBoombox(String id) {
+        boomboxBinding = BukkitBoomboxSource.bind(streamId, id);
+        return boomboxBinding != null;
+    }
+
     public synchronized void onFormatReady(int sampleRate) {
         if (stopped.get() || started) return;
         this.sampleRate = Math.clamp(sampleRate, 8000, 96000);
         this.started = true;
+        if (boomboxBinding != null) outbox.add(boomboxBinding);
         outbox.add(new DiscNetworking.LiveAudioStartC2S(
             streamId, sourceType, stationPos, worldDropped, x, y, z, this.sampleRate, volume, data
         ));
+        if (stationQueue != null) outbox.add(stationQueue);
     }
 
     /**

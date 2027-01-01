@@ -1,6 +1,8 @@
 # Gradle and local build tools
 /.gradle/
 /build/
+/bukkit-plugin/build/
+/bukkit-plugin/.gradle/
 /dist/
 /.toolchain/
 *.jar

@@ -36,6 +36,16 @@ public class AdpcmAudioStream implements PcmAudioSource {
         this(path, startTicksOffset, () -> false);
     }
 
+    AdpcmAudioStream(PureJavaAudioDecoder.DecodedPcm decoded) {
+        stopped = () -> false;
+        rawPcm = decoded.monoPcm();
+        totalSamples = rawPcm.length;
+        format = new AudioFormat(decoded.sampleRate(), 16, 1, true, false);
+        adpcmFile = null;
+        blockBuf = null;
+        pcmBlock = null;
+    }
+
     AdpcmAudioStream(Path path, long startTicksOffset, BooleanSupplier stopped) throws IOException {
         this.stopped = stopped;
         RandomAccessFile raf = new RandomAccessFile(path.toFile(), "r");

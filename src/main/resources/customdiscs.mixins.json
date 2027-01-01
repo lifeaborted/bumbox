@@ -11,7 +11,15 @@
     "PlayerModelMixin",
     "ItemInHandLayerMixin",
     "ItemInHandRendererMixin",
-    "MinecraftAttackMixin"
+    "MinecraftAttackMixin",
+    "BukkitItemRendererMixin",
+    "CreativeModeTabsMixin",
+    "CreativeModePacketMixin",
+    "BukkitDeviceScreenMixin",
+    "BukkitBlockItemMixin",
+    "BukkitStationDisplayMixin",
+    "BukkitBreakingProgressAccessor",
+    "BukkitStationMiningMixin"
   ],
   "injectors": {
     "defaultRequire": 1

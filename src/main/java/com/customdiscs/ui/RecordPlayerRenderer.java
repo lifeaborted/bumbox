@@ -1,5 +1,6 @@
 package com.customdiscs.ui;
 
+import com.customdiscs.item.BukkitMedia;
 import com.customdiscs.block.RecordPlayerBlock;
 import com.customdiscs.block.RecordPlayerBlockEntity;
 import com.customdiscs.data.DiscTrackData;
@@ -66,12 +67,6 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         // Не рисуем висящий в воздухе экран или антенну, если верхние блоки 2×2 отсутствуют
         if (!RecordPlayerBlock.isStructureComplete(be.getLevel(), be.getBlockPos(), facing)) return;
 
-        ensureWhiteTexture();
-        poses.pushPose();
-        poses.translate(0.5f, 0.0f, 0.5f);
-        poses.mulPose(Axis.YP.rotationDegrees(180.0f - facing.toYRot()));
-        poses.translate(-0.5f, 0.0f, -0.5f);
-
         // 1. Сборка данных для левого и правого дисплеев
         DiscTrackData current = be.trackData();
         boolean isPlaying = be.isPlaying() && !be.isPaused();
@@ -105,8 +100,59 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
             upNext = be.upcomingEntries(5);
         }
 
+        poses.pushPose();
+        poses.translate(0.5f, 0.0f, 0.5f);
+        poses.mulPose(Axis.YP.rotationDegrees(180.0f - facing.toYRot()));
+        poses.translate(-0.5f, 0.0f, -0.5f);
+        renderPanel(poses, buffers, light, overlay, current, isPlaying, isPaused, isOnline, be.hasAntenna(),
+            currentTrackNum, totalTracks, elapsedSec, totalSec, progress, upNext);
+        poses.popPose();
+    }
+
+    public static void renderBukkitPanel(net.minecraft.nbt.CompoundTag state, PoseStack poses,
+                                         MultiBufferSource buffers, int light, int overlay) {
+        var tracks = BukkitMedia.tracks(state);
+        int index = Math.max(0, Math.min(tracks.size() - 1, state.getInt("customdiscs:track_index")));
+        DiscTrackData current = tracks.isEmpty() ? null : tracks.get(index);
+        boolean live = state.contains("customdiscs:live_title");
+        if (live) {
+            current = new DiscTrackData("", "", state.getString("customdiscs:live_source"),
+                state.getString("customdiscs:live_artist"), state.getString("customdiscs:live_title"),
+                state.getInt("customdiscs:live_duration"), state.getInt("customdiscs:live_color"));
+        }
+        int duration = current == null ? 0 : current.durationSec();
+        int elapsed = Math.min(duration, state.getInt("customdiscs:elapsed"));
+        var next = new java.util.ArrayList<RecordPlayerBlockEntity.QueueEntry>();
+        for (int i : state.getIntArray("customdiscs:queue")) {
+            if (i >= 0 && i < tracks.size() && next.size() < 5) {
+                next.add(new RecordPlayerBlockEntity.QueueEntry(i + 1, tracks.get(i).displayName()));
+            }
+        }
+        if (live) {
+            int[] numbers = state.getIntArray("customdiscs:live_queue_numbers");
+            String[] labels = state.getString("customdiscs:live_queue_labels").split("\n", -1);
+            for (int i = 0; i < Math.min(5, Math.min(numbers.length, labels.length)); i++) {
+                next.add(new RecordPlayerBlockEntity.QueueEntry(numbers[i], labels[i]));
+            }
+        }
+        poses.pushPose();
+        poses.translate(-0.5f, -0.5f, -0.5f);
+        renderPanel(poses, buffers, light, overlay, current, state.getBoolean("customdiscs:playing"),
+            state.getBoolean("customdiscs:paused"), state.getBoolean("customdiscs:broadcast"),
+            state.getBoolean("customdiscs:antenna"),
+            live ? state.getInt("customdiscs:live_number") : (current == null ? 0 : index + 1),
+            live ? state.getInt("customdiscs:live_total") : tracks.size(), elapsed, duration,
+            duration == 0 ? 0f : elapsed / (float) duration, next);
+        poses.popPose();
+    }
+
+    private static void renderPanel(PoseStack poses, MultiBufferSource buffers, int light, int overlay,
+                                    DiscTrackData current, boolean isPlaying, boolean isPaused, boolean isOnline,
+                                    boolean hasAntenna, int currentTrackNum, int totalTracks, int elapsedSec,
+                                    int totalSec, float progress, List<RecordPlayerBlockEntity.QueueEntry> upNext) {
+        ensureWhiteTexture();
         // 2. 3D-антенна на крыше правого верхнего блока (строго в стиле станции!)
-        if (be.hasAntenna()) {
+        if (hasAntenna) {
             renderRetroAntenna(poses.last(), buffers, light, overlay, isOnline && isPlaying);
         }
 
@@ -143,7 +189,7 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         // Индикатор состояния (точка) в шапке левой секции
         rect(quad, screenPose, fullBright, overlay, 6, 6, 10, 10, 0.02f,
             isPlaying ? CYAN : (isPaused ? BRASS : DIM));
-        if (be.hasAntenna()) {
+        if (hasAntenna) {
             // 3 мини-полоски уровня сигнала антенны
             rect(quad, screenPose, fullBright, overlay, 125, 10, 127, 12, 0.02f, CYAN);
             rect(quad, screenPose, fullBright, overlay, 129, 8, 131, 12, 0.02f, CYAN);
@@ -215,7 +261,7 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
             drawScaledText(font, poses, buffers, clock, 135 - clockW, 82, 0.68f, MUTED, fullBright);
         } else {
             drawScaledText(font, poses, buffers, "CUSTOM DISCS", 66, 28, 0.78f, BRASS, fullBright);
-            drawScaledText(font, poses, buffers, be.hasAntenna() ? "ONLINE READY" : "NO DISC", 66, 42, 0.68f, MUTED, fullBright);
+            drawScaledText(font, poses, buffers, hasAntenna ? "ONLINE READY" : "NO DISC", 66, 42, 0.68f, MUTED, fullBright);
             drawScaledText(font, poses, buffers, "0:00 / 0:00", 6, 82, 0.68f, DIM, fullBright);
         }
 
@@ -249,7 +295,6 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         poses.popPose();
 
         poses.popPose(); // screenPose
-        poses.popPose(); // blockPose
     }
 
     /**

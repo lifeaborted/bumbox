@@ -1,6 +1,6 @@
 package com.customdiscs.mixin;
 
-import com.customdiscs.CustomDiscsMod;
+import com.customdiscs.item.BukkitCreativeItems;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
@@ -24,7 +24,7 @@ abstract class ItemInHandLayerMixin {
     private void customdiscs$renderOnForearm(LivingEntity entity, ItemStack stack, ItemDisplayContext context,
                                              HumanoidArm side, PoseStack pose, MultiBufferSource buffers,
                                              int light, CallbackInfo ci) {
-        if (!(entity instanceof Player) || !stack.is(CustomDiscsMod.BOOMBOX)) return;
+        if (!(entity instanceof Player) || !BukkitCreativeItems.isBoombox(stack)) return;
         ItemInHandLayer<?, ?> layer = (ItemInHandLayer<?, ?>) (Object) this;
         if (!(layer.getParentModel() instanceof PlayerModel<?> model)) return;
         ModelPart arm = side == HumanoidArm.RIGHT ? model.rightArm : model.leftArm;

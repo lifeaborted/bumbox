@@ -1,6 +1,6 @@
 package com.customdiscs.mixin;
 
-import com.customdiscs.CustomDiscsMod;
+import com.customdiscs.item.BukkitCreativeItems;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import net.minecraft.client.Minecraft;
@@ -29,7 +29,7 @@ abstract class ItemInHandRendererMixin {
     private void customdiscs$renderBoomboxArm(AbstractClientPlayer player, float partialTick, float pitch,
                                               InteractionHand hand, float swing, ItemStack stack, float equip,
                                               PoseStack pose, MultiBufferSource buffers, int light, CallbackInfo ci) {
-        if (player.isScoping() || !stack.is(CustomDiscsMod.BOOMBOX)) return;
+        if (player.isScoping() || !BukkitCreativeItems.isBoombox(stack)) return;
         if (!(Minecraft.getInstance().getEntityRenderDispatcher().getRenderer(player) instanceof PlayerRenderer renderer)) {
             return;
         }

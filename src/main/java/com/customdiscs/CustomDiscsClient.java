@@ -2,6 +2,8 @@
 package com.customdiscs;
 
 import com.customdiscs.audio.ClientAudioController;
+import com.customdiscs.audio.BukkitRadioClient;
+import com.customdiscs.audio.BukkitRecordingClient;
 import com.customdiscs.audio.ClientBoomboxController;
 import com.customdiscs.audio.CoverArt;
 import com.customdiscs.audio.LiveAudioClientManager;
@@ -11,6 +13,7 @@ import com.customdiscs.network.DiscNetworking;
 import com.customdiscs.ui.DiscRecorderScreen;
 import com.customdiscs.ui.BoomboxScreen;
 import com.customdiscs.ui.BoomboxRenderer;
+import com.customdiscs.ui.BukkitWorldModels;
 import com.customdiscs.ui.RecordPlayerCoverTextures;
 import com.customdiscs.ui.RecordPlayerRenderer;
 import com.customdiscs.ui.RecordPlayerScreen;
@@ -25,6 +28,13 @@ import net.minecraft.client.gui.screens.MenuScreens;
 public class CustomDiscsClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
+        com.customdiscs.item.BukkitCreativeItems.register();
+        BukkitRadioClient.register();
+        BukkitRecordingClient.register();
+        BukkitWorldModels.register();
+        com.customdiscs.audio.BukkitBoomboxSource.register();
+        com.customdiscs.audio.BukkitStationState.register();
+        com.customdiscs.ui.BukkitDeviceUi.register();
         net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register(com.customdiscs.ui.RadioHud::render);
         net.fabricmc.fabric.api.client.rendering.v1.BuiltinItemRendererRegistry.INSTANCE.register(
             CustomDiscsMod.ALBUM_COVER, com.customdiscs.ui.CoverRenderer::render);
@@ -37,7 +47,10 @@ public class CustomDiscsClient implements ClientModInitializer {
         MenuScreens.register(CustomDiscsMod.BOOMBOX_MENU, BoomboxScreen::new);
         MenuScreens.register(CustomDiscsMod.RECORD_PLAYER_MENU, RecordPlayerScreen::new);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            BukkitWorldModels.updateConnection(client.getConnection());
             ClientBoomboxController.tick();
+            BukkitRadioClient.tick(client);
+            BukkitRecordingClient.tick();
             LiveAudioClientManager.tick();
         });
 
@@ -91,6 +104,10 @@ public class CustomDiscsClient implements ClientModInitializer {
             client.execute(() -> {
                 ClientAudioController.stopAll();
                 ClientBoomboxController.handleDisconnect();
+                BukkitRadioClient.stop();
+                BukkitRecordingClient.reset();
+                BukkitWorldModels.updateConnection(null);
+                com.customdiscs.ui.BukkitDeviceUi.clear();
                 LiveAudioClientManager.stopAll();
                 com.customdiscs.ui.CoverRenderer.clear();
                 RecordPlayerCoverTextures.clear();

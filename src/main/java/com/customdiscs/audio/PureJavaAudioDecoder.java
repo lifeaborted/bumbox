@@ -47,6 +47,11 @@ public final class PureJavaAudioDecoder {
     }
 
     /** Декодирует MP3/AAC/MP4 в чистый 16-битный моно PCM на родной частоте трека (без ресемплинга). */
+    public static DecodedPcm decodeNativeMonoPcm(InputStream input, int maxDurationSec)
+            throws IOException, InterruptedException {
+        return decodeNativeMonoPcm(readLimited(input, MAX_DOWNLOAD_BYTES), maxDurationSec);
+    }
+
     public static DecodedPcm decodeNativeMonoPcm(byte[] raw, int maxDurationSec)
             throws IOException, InterruptedException {
         if (raw.length < 16) throw new IOException("Пустой аудиопоток.");

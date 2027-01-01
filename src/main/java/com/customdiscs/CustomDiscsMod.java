@@ -29,7 +29,6 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.itemgroup.v1.ItemGroupEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.fabric.api.screenhandler.v1.ExtendedScreenHandlerType;
@@ -49,10 +48,8 @@ import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.BlockItem;
-import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
@@ -210,7 +207,7 @@ public class CustomDiscsMod implements ModInitializer {
     public static final Block RECORD_PLAYER_BLOCK = Registry.register(
         BuiltInRegistries.BLOCK, id("record_player"),
         new RecordPlayerBlock(BlockBehaviour.Properties.of()
-            .strength(2.5F).sound(SoundType.WOOD).noOcclusion())
+            .strength(2.0F, 3.0F).sound(SoundType.WOOD).noOcclusion())
     );
 
     public static final Item RECORD_PLAYER_ITEM = Registry.register(
@@ -248,16 +245,6 @@ public class CustomDiscsMod implements ModInitializer {
         DiscNetworking.registerPayloads();
         AttackBlockCallback.EVENT.register(BoomboxBlock::onAttack);
         UseBlockCallback.EVENT.register(BoomboxBlock::onUseBlock);
-
-        ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.REDSTONE_BLOCKS).register(e -> {
-            e.accept(DISC_RECORDER_ITEM);
-            e.accept(BOOMBOX);
-            e.accept(RECORD_PLAYER_ITEM);
-            e.accept(RADIO_ANTENNA);
-        });
-        ItemGroupEvents.modifyEntriesEvent(CreativeModeTabs.TOOLS_AND_UTILITIES).register(e ->
-            e.addAfter(Items.MUSIC_DISC_PIGSTEP, BLANK_DISC)
-        );
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, env) ->
             dispatcher.register(Commands.literal("customdiscs")
