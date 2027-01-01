@@ -32,6 +32,8 @@ public class CustomDiscsClient implements ClientModInitializer {
         BukkitRadioClient.register();
         BukkitRecordingClient.register();
         BukkitWorldModels.register();
+        com.customdiscs.audio.BukkitBoomboxSource.register();
+        com.customdiscs.audio.BukkitStationState.register();
         com.customdiscs.ui.BukkitDeviceUi.register();
         net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register(com.customdiscs.ui.RadioHud::render);
         net.fabricmc.fabric.api.client.rendering.v1.BuiltinItemRendererRegistry.INSTANCE.register(

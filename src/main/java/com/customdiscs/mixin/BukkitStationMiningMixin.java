@@ -25,8 +25,9 @@ abstract class BukkitStationMiningMixin {
             display -> display.blockPosition().equals(pos));
         for (var display : displays) {
             var tags = BukkitMedia.tags(display.getItemStack());
-            if (tags.getBoolean("customdiscs:world_model") && "PLAYER".equals(tags.getString("customdiscs:kind"))) {
-                callback.setReturnValue(Blocks.JUKEBOX.defaultBlockState().getDestroyProgress(player, level, pos));
+            String kind = tags.getString("customdiscs:kind");
+            if (tags.getBoolean("customdiscs:world_model") && ("PLAYER".equals(kind) || "RECORDER".equals(kind))) {
+                callback.setReturnValue(Blocks.OAK_PLANKS.defaultBlockState().getDestroyProgress(player, level, pos));
                 return;
             }
         }

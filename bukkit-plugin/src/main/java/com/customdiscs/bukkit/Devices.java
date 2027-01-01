@@ -58,13 +58,16 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
     private final RecordingStore recordings;
     private final DiscPlayback playback;
     private final WorldModels models;
+    private final RadioRelay relay;
     private final Map<UUID, BoomboxSource> boomboxSources = new HashMap<>();
+    private final Map<UUID, BoomboxSource> relayBoomboxes = new HashMap<>();
     private final Map<UUID, UUID> broadcasts = new HashMap<>();
     private static final String PANEL_CHANNEL = "customdiscs:bukkit_panel_v1";
     private static final int PANEL_STATE = 26;
     private static final int TRACK_LIMIT = 50;
 
-    Devices(CustomDiscsPlugin plugin) {
+    Devices(CustomDiscsPlugin plugin, RadioRelay relay) {
+        this.relay = relay;
         this.plugin = plugin;
         items = new DeviceItems(plugin);
         playback = new DiscPlayback(plugin);
@@ -185,10 +188,17 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
     public void followPlacement(BlockPlaceEvent event) {
         UUID previous = boomboxId(event.getItemInHand());
         if (previous == null || !(event.getBlockPlaced().getState() instanceof TileState tile)) return;
-        BoomboxSource source = boomboxSources.get(previous);
-        if (source == null) return;
         Device placed = placed(tile);
         if (placed.kind != Kind.BOOMBOX) return;
+        BoomboxSource online = relayBoomboxes.get(previous);
+        if (online != null) {
+            relayBoomboxes.remove(previous);
+            online.id = placed.id;
+            online.atBlock(placed.position);
+            relayBoomboxes.put(placed.id, online);
+        }
+        BoomboxSource source = boomboxSources.get(previous);
+        if (source == null) return;
         if (!previous.equals(placed.id)) {
             playback.move(previous, placed.id);
             boomboxSources.remove(previous);
@@ -205,6 +215,8 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
         Item item = event.getEntity();
         BoomboxSource source = boomboxSources.get(boomboxId(item.getItemStack()));
         if (source != null) source.onGround(item);
+        BoomboxSource online = relayBoomboxes.get(boomboxId(item.getItemStack()));
+        if (online != null) online.onGround(item);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -212,6 +224,8 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
         if (!(event.getEntity() instanceof Player player) || event.getRemaining() != 0) return;
         BoomboxSource source = boomboxSources.get(boomboxId(event.getItem().getItemStack()));
         if (source != null) source.carriedBy(player);
+        BoomboxSource online = relayBoomboxes.get(boomboxId(event.getItem().getItemStack()));
+        if (online != null) online.carriedBy(player);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -222,7 +236,12 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
         var data = device.getPersistentDataContainer();
         UUID id = items.ensureId(data);
         boolean drops = event.getPlayer().getGameMode() != org.bukkit.GameMode.CREATIVE;
+        if (items.kind(data) == Kind.PLAYER) relay.stopStation(stationCenter(device));
         if (items.kind(data) != Kind.BOOMBOX || !drops) playback.stop(id);
+        if (!drops) {
+            BoomboxSource online = relayBoomboxes.get(id);
+            if (online != null) relay.stopBoombox(online);
+        }
         if (data.has(items.part, PersistentDataType.INTEGER)) {
             int rotation = data.getOrDefault(items.rotation, PersistentDataType.INTEGER, 0);
             for (int part = 0; part < 4; part++) {
@@ -287,6 +306,8 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
                 models.removed(clicked);
                 BoomboxSource source = boomboxSources.get(device.id);
                 if (source != null) source.carriedBy(player);
+                BoomboxSource online = relayBoomboxes.get(device.id);
+                if (online != null) online.carriedBy(player);
             } else {
                 open(player, device);
             }
@@ -405,6 +426,9 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
             data.set(key("panel_most"), PersistentDataType.LONG, menu.token.getMostSignificantBits());
             data.set(key("panel_least"), PersistentDataType.LONG, menu.token.getLeastSignificantBits());
             writeState(state.data, data, menu.device.id);
+            if (menu.device.kind == Kind.BOOMBOX) {
+                data.set(items.id, PersistentDataType.STRING, menu.device.id.toString());
+            }
             if ((menu.device.kind == Kind.PLAYER || menu.device.kind == Kind.BOOMBOX) && menu.device.position != null) {
                 data.set(key("station_x"), PersistentDataType.INTEGER, menu.device.position.getBlockX());
                 data.set(key("station_y"), PersistentDataType.INTEGER, menu.device.position.getBlockY());
@@ -780,6 +804,25 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
     }
 
     @Override
+    public RadioRelay.BoomboxBinding bindBoombox(Player owner, UUID id, Location placed) {
+        BoomboxSource box = new BoomboxSource(id);
+        if (placed == null) {
+            box.carriedBy(owner);
+        } else {
+            if (owner.getLocation().distanceSquared(placed) > 64 || !chunkLoaded(placed)) return null;
+            TileState tile = tile(placed.getBlock());
+            if (tile == null || items.kind(tile.getPersistentDataContainer()) != Kind.BOOMBOX) return null;
+            box.atBlock(tile.getLocation());
+        }
+        Stored state = box.state();
+        if (state == null || !enabled(state.data)) return null;
+        BoomboxSource previous = relayBoomboxes.get(id);
+        if (previous != null) relay.stopBoombox(previous);
+        relayBoomboxes.put(id, box);
+        return box;
+    }
+
+    @Override
     public boolean hasAntennaBoombox(Player player) {
         if (player == null) return false;
         for (ItemStack stack : player.getInventory().getContents()) {
@@ -807,10 +850,15 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
         if (origin == null) return null;
         var data = origin.getPersistentDataContainer();
         if (items.kind(data) != Kind.PLAYER || !enabled(data)) return null;
+        return stationCenter(origin);
+    }
+
+    private Location stationCenter(TileState origin) {
+        var data = origin.getPersistentDataContainer();
         int rotation = data.getOrDefault(items.rotation, PersistentDataType.INTEGER, 0);
         Block right = stationPart(origin.getBlock(), rotation, 1);
         return new Location(
-            world,
+            origin.getWorld(),
             (origin.getX() + right.getX()) * 0.5 + 0.5,
             origin.getY() + 0.75,
             (origin.getZ() + right.getZ()) * 0.5 + 0.5
@@ -825,6 +873,24 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
         UUID broadcast = broadcasts.get(UUID.fromString(id));
         List<String> ids = broadcast == null ? tracks(source) : List.of(broadcast.toString());
         if (broadcast == null) writeTracks(target, ids);
+        var live = enabled(source) ? relay.stationState(stationCenter(tile)) : null;
+        if (live != null) {
+            var track = live.track();
+            target.set(key("broadcast"), PersistentDataType.BYTE, (byte) 1);
+            target.set(key("playing"), PersistentDataType.BYTE, (byte) (live.paused() ? 0 : 1));
+            target.set(key("paused"), PersistentDataType.BYTE, (byte) (live.paused() ? 1 : 0));
+            target.set(key("elapsed"), PersistentDataType.INTEGER, live.elapsed());
+            target.set(key("live_title"), PersistentDataType.STRING, track.title());
+            target.set(key("live_artist"), PersistentDataType.STRING, track.artist());
+            target.set(key("live_source"), PersistentDataType.STRING, track.source());
+            target.set(key("live_duration"), PersistentDataType.INTEGER, track.durationSec());
+            target.set(key("live_color"), PersistentDataType.INTEGER, track.labelColor());
+            target.set(key("live_number"), PersistentDataType.INTEGER, live.queue().number());
+            target.set(key("live_total"), PersistentDataType.INTEGER, live.queue().total());
+            target.set(key("live_queue_numbers"), PersistentDataType.INTEGER_ARRAY, live.queue().numbers());
+            target.set(key("live_queue_labels"), PersistentDataType.STRING, String.join("\n", live.queue().labels()));
+            return;
+        }
         var queue = new ArrayList<Integer>();
         if (ids.size() > 1) {
             var order = trackOrder(ids, source, UUID.fromString(id));
@@ -935,6 +1001,10 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
     private void toggle(Player player, Device device) {
         Stored state = stored(player, device);
         if (state == null) return;
+        if (device.kind == Kind.PLAYER && enabled(state.data)) {
+            TileState station = tile(device.position.getBlock());
+            if (station != null && relay.toggleStation(stationCenter(station))) return;
+        }
         List<String> tracks = tracks(state.data);
         if (broadcasts.containsKey(device.id)) {
             playback.togglePause(device.id);
@@ -1023,7 +1093,7 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
         }
     }
 
-    private final class BoomboxSource {
+    private final class BoomboxSource implements RadioRelay.BoomboxBinding {
         UUID id;
         Location block;
         Item drop;
@@ -1051,6 +1121,22 @@ final class Devices implements Listener, RadioRelay.DeviceAccess {
             block = null;
             drop = null;
             carrier = player;
+        }
+
+        @Override
+        public Location relayPosition() {
+            Stored state = state();
+            return state != null && !enabled(state.data) ? null : position();
+        }
+
+        @Override
+        public boolean personal(Player owner) {
+            return carrier == owner;
+        }
+
+        @Override
+        public void close() {
+            relayBoomboxes.remove(id, this);
         }
 
         Location position() {

@@ -57,7 +57,8 @@ public final class ClientBoomboxController {
         final int currentIndex;
         String boomboxId;
         final boolean bukkit;
-        final Vec3 bukkitWorldPos;
+        Vec3 bukkitWorldPos;
+        int bukkitStreamId;
         boolean paused;
         int inventoryGraceTicks = INVENTORY_GRACE_TICKS;
         int activeGraceTicks = 20;
@@ -393,8 +394,15 @@ public final class ClientBoomboxController {
         sound.setBoomboxVolume(volume);
         String resolvedId = (boomboxId != null && !boomboxId.isEmpty()) ? boomboxId : loc.foundId();
         session = new Session(data, sound, List.of(data), 0, resolvedId, bukkit, bukkitWorldPos);
+        if (bukkit && tx.bindBukkitBoombox(resolvedId)) session.bukkitStreamId = tx.streamId();
         mc.getSoundManager().play(sound);
         RadioHud.startBoombox(data, sound, 0L);
+    }
+
+    static void applyBukkitSource(int streamId, int mode, Vec3 pos) {
+        if (session == null || session.bukkitStreamId != streamId) return;
+        if (mode == 0) stopActive();
+        else session.bukkitWorldPos = pos;
     }
 
     public static void stopActive() {
@@ -440,7 +448,11 @@ public final class ClientBoomboxController {
 
         if (session != null) {
             BoomboxLocation loc;
-            if (session.bukkit && session.bukkitWorldPos != null) {
+            if (session.bukkitStreamId != 0) {
+                Vec3 pos = session.bukkitWorldPos;
+                loc = pos == null ? BoomboxLocation.personal(session.boomboxId)
+                    : BoomboxLocation.at(pos.x, pos.y, pos.z, session.boomboxId);
+            } else if (session.bukkit && session.bukkitWorldPos != null) {
                 double distSq = mc.player.distanceToSqr(session.bukkitWorldPos);
                 loc = distSq <= WORLD_SEARCH_RADIUS * WORLD_SEARCH_RADIUS
                     ? BoomboxLocation.at(session.bukkitWorldPos.x, session.bukkitWorldPos.y, session.bukkitWorldPos.z, session.boomboxId)

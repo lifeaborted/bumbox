@@ -114,6 +114,12 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
         var tracks = BukkitMedia.tracks(state);
         int index = Math.max(0, Math.min(tracks.size() - 1, state.getInt("customdiscs:track_index")));
         DiscTrackData current = tracks.isEmpty() ? null : tracks.get(index);
+        boolean live = state.contains("customdiscs:live_title");
+        if (live) {
+            current = new DiscTrackData("", "", state.getString("customdiscs:live_source"),
+                state.getString("customdiscs:live_artist"), state.getString("customdiscs:live_title"),
+                state.getInt("customdiscs:live_duration"), state.getInt("customdiscs:live_color"));
+        }
         int duration = current == null ? 0 : current.durationSec();
         int elapsed = Math.min(duration, state.getInt("customdiscs:elapsed"));
         var next = new java.util.ArrayList<RecordPlayerBlockEntity.QueueEntry>();
@@ -122,12 +128,20 @@ public final class RecordPlayerRenderer implements BlockEntityRenderer<RecordPla
                 next.add(new RecordPlayerBlockEntity.QueueEntry(i + 1, tracks.get(i).displayName()));
             }
         }
+        if (live) {
+            int[] numbers = state.getIntArray("customdiscs:live_queue_numbers");
+            String[] labels = state.getString("customdiscs:live_queue_labels").split("\n", -1);
+            for (int i = 0; i < Math.min(5, Math.min(numbers.length, labels.length)); i++) {
+                next.add(new RecordPlayerBlockEntity.QueueEntry(numbers[i], labels[i]));
+            }
+        }
         poses.pushPose();
         poses.translate(-0.5f, -0.5f, -0.5f);
         renderPanel(poses, buffers, light, overlay, current, state.getBoolean("customdiscs:playing"),
             state.getBoolean("customdiscs:paused"), state.getBoolean("customdiscs:broadcast"),
             state.getBoolean("customdiscs:antenna"),
-            current == null ? 0 : index + 1, tracks.size(), elapsed, duration,
+            live ? state.getInt("customdiscs:live_number") : (current == null ? 0 : index + 1),
+            live ? state.getInt("customdiscs:live_total") : tracks.size(), elapsed, duration,
             duration == 0 ? 0f : elapsed / (float) duration, next);
         poses.popPose();
     }

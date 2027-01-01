@@ -12,6 +12,8 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.world.ChunkUnloadEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
+import org.bukkit.event.world.EntitiesUnloadEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.messaging.PluginMessageListener;
 
@@ -26,6 +28,7 @@ final class WorldModels implements Listener, PluginMessageListener {
     private static final int RADIUS = 48;
     private final Map<ChunkKey, Set<Mark>> chunks = new HashMap<>();
     private final Map<Mark, ItemDisplay> displays = new HashMap<>();
+    private final Set<UUID> displayIds = new HashSet<>();
     private final Map<UUID, Set<Mark>> shown = new HashMap<>();
     private final DeviceItems items;
     private final CustomDiscsPlugin plugin;
@@ -41,6 +44,13 @@ final class WorldModels implements Listener, PluginMessageListener {
         plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, CHANNEL, this);
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
         plugin.getServer().getScheduler().runTaskTimer(plugin, this::sync, 1, 10);
+        plugin.getServer().getScheduler().runTask(plugin, () -> {
+            for (var world : plugin.getServer().getWorlds()) {
+                for (Chunk chunk : world.getLoadedChunks()) {
+                    if (chunk.isEntitiesLoaded()) clearUntracked(java.util.List.of(chunk.getEntities()));
+                }
+            }
+        });
     }
 
     @Override
@@ -71,7 +81,7 @@ final class WorldModels implements Listener, PluginMessageListener {
     void removed(Block block) {
         displays.entrySet().removeIf(entry -> {
             if (!entry.getKey().position.getBlock().equals(block)) return false;
-            entry.getValue().remove();
+            removeDisplay(entry.getValue());
             return true;
         });
         changed(block);
@@ -81,6 +91,39 @@ final class WorldModels implements Listener, PluginMessageListener {
     public void unload(ChunkUnloadEvent event) {
         Chunk chunk = event.getChunk();
         chunks.remove(new ChunkKey(chunk.getWorld().getUID(), chunk.getX(), chunk.getZ()));
+    }
+
+    @EventHandler
+    public void loadEntities(EntitiesLoadEvent event) {
+        clearUntracked(event.getEntities());
+    }
+
+    @EventHandler
+    public void unloadEntities(EntitiesUnloadEvent event) {
+        var unloading = new HashSet<>(event.getEntities());
+        displays.entrySet().removeIf(entry -> {
+            if (!unloading.contains(entry.getValue())) return false;
+            removeDisplay(entry.getValue());
+            return true;
+        });
+    }
+
+    private void clearUntracked(Iterable<org.bukkit.entity.Entity> entities) {
+        for (var entity : entities) {
+            if (entity instanceof ItemDisplay display && !displayIds.contains(display.getUniqueId())
+                && display.getItemStack().hasItemMeta()
+                && items.data(display.getItemStack()).has(items.worldModel, PersistentDataType.BYTE)) {
+                removeDisplay(display);
+            }
+        }
+    }
+
+    private void removeDisplay(ItemDisplay display) {
+        if (plugin.isEnabled()) {
+            for (Player player : display.getTrackedBy()) player.hideEntity(plugin, display);
+        }
+        displayIds.remove(display.getUniqueId());
+        display.remove();
     }
 
     @EventHandler
@@ -98,7 +141,7 @@ final class WorldModels implements Listener, PluginMessageListener {
         for (Player player : plugin.getServer().getOnlinePlayers()) {
             for (Mark mark : shown.getOrDefault(player.getUniqueId(), Set.of())) restore(player, mark);
         }
-        displays.values().forEach(ItemDisplay::remove);
+        displays.values().forEach(this::removeDisplay);
         displays.clear();
     }
 
@@ -130,8 +173,11 @@ final class WorldModels implements Listener, PluginMessageListener {
                 if (!nearby.contains(mark)) restore(player, mark);
             }
             for (Mark mark : nearby) {
-                ItemDisplay display = displays.compute(mark, (key, existing) ->
-                    existing == null || !existing.isValid() ? spawn(key) : existing);
+                ItemDisplay display = displays.compute(mark, (key, existing) -> {
+                    if (existing != null && existing.isValid()) return existing;
+                    if (existing != null) removeDisplay(existing);
+                    return spawn(key);
+                });
                 if (!player.canSee(display)) player.showEntity(plugin, display);
                 player.sendBlockChange(mark.position, Material.BARRIER.createBlockData());
             }
@@ -143,7 +189,7 @@ final class WorldModels implements Listener, PluginMessageListener {
                 updateDisplay(entry.getKey(), entry.getValue());
                 return false;
             }
-            entry.getValue().remove();
+            removeDisplay(entry.getValue());
             return true;
         });
     }
@@ -166,6 +212,7 @@ final class WorldModels implements Listener, PluginMessageListener {
             entity.setDisplayWidth(mark.kind == DeviceItems.Kind.PLAYER && mark.part == 0 ? 4f : 1.5f);
             entity.setDisplayHeight(mark.kind == DeviceItems.Kind.PLAYER && mark.part == 0 ? 2f : 1.5f);
         });
+        displayIds.add(display.getUniqueId());
         display.setRotation(yaw, 0);
         return display;
     }
@@ -185,9 +232,11 @@ final class WorldModels implements Listener, PluginMessageListener {
 
     private boolean stillExists(Mark mark) {
         var block = mark.position.getBlock();
-        return block.getType() == mark.kind.material
-            && block.getState() instanceof TileState tile
-            && items.kind(tile.getPersistentDataContainer()) == mark.kind;
+        if (!(block.getState() instanceof TileState tile)) return false;
+        var data = tile.getPersistentDataContainer();
+        return items.kind(data) == mark.kind
+            && data.getOrDefault(items.rotation, PersistentDataType.INTEGER, 0) == mark.rotation
+            && data.getOrDefault(items.part, PersistentDataType.INTEGER, -1) == mark.part;
     }
 
     private void restore(Player player, Mark mark) {
@@ -207,6 +256,14 @@ final class WorldModels implements Listener, PluginMessageListener {
             var data = tile.getPersistentDataContainer();
             var kind = items.kind(data);
             if (kind != null && kind.device()) {
+                if (kind == DeviceItems.Kind.RECORDER && tile instanceof org.bukkit.block.Barrel barrel
+                    && barrel.getSnapshotInventory().isEmpty()) {
+                    Block block = tile.getBlock();
+                    block.setType(Material.JUKEBOX, false);
+                    TileState replacement = (TileState) block.getState();
+                    data.copyTo(replacement.getPersistentDataContainer(), true);
+                    replacement.update(true, false);
+                }
                 result.add(new Mark(tile.getLocation(), kind,
                     data.getOrDefault(items.rotation, PersistentDataType.INTEGER, 0),
                     data.getOrDefault(items.part, PersistentDataType.INTEGER, -1)));

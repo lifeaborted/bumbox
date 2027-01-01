@@ -63,6 +63,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     private static volatile BoomboxSoundInstance streamSound;
     private static volatile DiscTrackData streamData;
     private static volatile BlockPos activeStationPos;
+    private static int stationStreamId;
     private static volatile boolean streamPaused;
     private static volatile long streamStartedAtMs;
     private static volatile long streamPausedAccumMs;
@@ -293,7 +294,23 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     public static void toggleOnlinePlayback(BlockPos pos) {
         if (streamSound == null || streamSound.isStopped()
             || (activeStationPos != null && !activeStationPos.equals(pos))) return;
-        streamPaused = !streamPaused;
+        setOnlinePlaybackPaused(pos, !streamPaused);
+    }
+
+    public static void endStationStream(int streamId) {
+        if (streamId == stationStreamId) stopStationStream();
+    }
+
+    public static void applyStationPause(int streamId, boolean paused) {
+        if (streamId == stationStreamId && activeStationPos != null
+            && streamSound != null && !streamSound.isStopped()) {
+            setOnlinePlaybackPaused(activeStationPos, paused);
+        }
+    }
+
+    private static void setOnlinePlaybackPaused(BlockPos pos, boolean paused) {
+        if (streamPaused == paused) return;
+        streamPaused = paused;
         if (streamPaused) {
             streamPausedSinceMs = System.currentTimeMillis();
         } else if (streamPausedSinceMs > 0L) {
@@ -367,6 +384,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         streamSound = null;
         streamData = null;
         activeStationPos = null;
+        stationStreamId = 0;
         streamPaused = false;
         streamStartedAtMs = 0L;
         streamPausedAccumMs = 0L;
@@ -499,6 +517,9 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             LiveAudioTransmitter tx = LiveAudioClientManager.beginStationTransmit(
                 stationPos, center, ready.data(), ClientBoomboxController.volume()
             );
+            stationStreamId = tx.streamId();
+            tx.setStationQueue(com.customdiscs.audio.BukkitStationState.queue(
+                stationStreamId, activeOnlineTrackNumber(), onlineQueueSize(), onlineUpcomingEntries(5)));
             BoomboxSoundInstance nextSound = new BoomboxSoundInstance(
                 () -> ready.stream(), ClientBoomboxController::equalizer, tx, DiscNetworking.STATION_AUDIO_RADIUS
             );

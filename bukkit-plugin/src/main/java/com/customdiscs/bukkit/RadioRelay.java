@@ -29,6 +29,10 @@ final class RadioRelay implements PluginMessageListener, Listener {
     private static final String CHUNK_IN = "customdiscs:live_audio_chunk_c2s";
     private static final String UPDATE_IN = "customdiscs:live_audio_update_c2s";
     private static final String STOP_IN = "customdiscs:live_audio_stop_c2s";
+    private static final String BIND_IN = "customdiscs:bukkit_boombox_bind";
+    private static final String SOURCE_OUT = "customdiscs:bukkit_boombox_source";
+    private static final String QUEUE_IN = "customdiscs:bukkit_station_queue";
+    private static final String PAUSE_OUT = "customdiscs:bukkit_station_pause";
     static final String START_OUT = "customdiscs:live_audio_start_s2c";
     static final String CHUNK_OUT = "customdiscs:live_audio_chunk_s2c";
     static final String UPDATE_OUT = "customdiscs:live_audio_update_s2c";
@@ -46,9 +50,19 @@ final class RadioRelay implements PluginMessageListener, Listener {
 
     interface DeviceAccess {
         boolean hasAntennaBoombox(Player player);
+        BoomboxBinding bindBoombox(Player player, UUID id, Location placed);
         Location stationAudioCenter(World world, int x, int y, int z, Player requester);
     }
 
+    interface BoomboxBinding {
+        Location relayPosition();
+        boolean personal(Player owner);
+        void close();
+    }
+
+    private record PendingBinding(int clientId, UUID id, long tick) {}
+
+    private final Map<UUID, PendingBinding> pendingBindings = new HashMap<>();
     private final CustomDiscsPlugin plugin;
     private DeviceAccess deviceAccess;
     private final Map<UUID, Stream> streams = new HashMap<>();
@@ -66,9 +80,11 @@ final class RadioRelay implements PluginMessageListener, Listener {
 
     void register() {
         var messenger = plugin.getServer().getMessenger();
-        for (String channel : Set.of(CAPABILITY, START_IN, CHUNK_IN, UPDATE_IN, STOP_IN)) {
+        for (String channel : Set.of(CAPABILITY, START_IN, CHUNK_IN, UPDATE_IN, STOP_IN, QUEUE_IN, BIND_IN)) {
             messenger.registerIncomingPluginChannel(plugin, channel, this);
         }
+        messenger.registerOutgoingPluginChannel(plugin, PAUSE_OUT);
+        messenger.registerOutgoingPluginChannel(plugin, SOURCE_OUT);
         for (String channel : OUTGOING) messenger.registerOutgoingPluginChannel(plugin, channel);
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
         plugin.getServer().getScheduler().runTaskTimer(plugin, this::tick, 1, 1);
@@ -79,6 +95,12 @@ final class RadioRelay implements PluginMessageListener, Listener {
         if (channel.equals(CAPABILITY) || bytes.length > 4096) return;
         try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
             int clientId = readVarInt(in);
+            if (channel.equals(BIND_IN)) {
+                if (in.available() == 16) {
+                    pendingBindings.put(player.getUniqueId(), new PendingBinding(clientId, new UUID(in.readLong(), in.readLong()), tick));
+                }
+                return;
+            }
             if (channel.equals(START_IN)) {
                 start(player, clientId, in);
                 return;
@@ -86,6 +108,7 @@ final class RadioRelay implements PluginMessageListener, Listener {
             Stream stream = streams.get(player.getUniqueId());
             if (stream == null || stream.clientId != clientId) return;
             switch (channel) {
+                case QUEUE_IN -> readStationQueue(stream, in);
                 case CHUNK_IN -> chunk(stream, in);
                 case UPDATE_IN -> update(player, stream, in);
                 case STOP_IN -> {
@@ -100,7 +123,11 @@ final class RadioRelay implements PluginMessageListener, Listener {
 
     private void start(Player player, int clientId, DataInputStream in) throws IOException {
         UUID owner = player.getUniqueId();
-        if (tick < lastStart.getOrDefault(owner, -10L) + 10) return;
+        PendingBinding pending = pendingBindings.remove(owner);
+        if (tick < lastStart.getOrDefault(owner, -10L) + 10) {
+            if (pending != null && pending.clientId() == clientId) sendBoomboxSource(player, clientId, null, false);
+            return;
+        }
 
         int sourceType = in.readUnsignedByte();
         if (sourceType != SOURCE_BOOMBOX && sourceType != SOURCE_STATION) return;
@@ -122,6 +149,7 @@ final class RadioRelay implements PluginMessageListener, Listener {
         Location center;
         int radius;
         boolean dropped = false;
+        BoomboxBinding binding = null;
 
         if (sourceType == SOURCE_STATION) {
             center = deviceAccess != null ? deviceAccess.stationAudioCenter(player.getWorld(), bx, by, bz, player) : null;
@@ -129,30 +157,46 @@ final class RadioRelay implements PluginMessageListener, Listener {
             radius = STATION_RADIUS;
             stopStationAt(player.getWorld(), center);
         } else {
-            boolean allowed = player.isOp() || (deviceAccess != null && deviceAccess.hasAntennaBoombox(player));
-            if (!allowed) return;
             radius = BOOMBOX_RADIUS;
-            Location playerLoc = player.getLocation().add(0, 1, 0);
-            if (worldDropped && isFinite(reqX, reqY, reqZ)) {
-                Location candidate = new Location(player.getWorld(), reqX, reqY, reqZ);
-                if (candidate.distanceSquared(playerLoc) <= MAX_DROP_DIST_SQ) {
-                    center = candidate;
-                    dropped = true;
+            if (pending != null && pending.clientId() == clientId && tick - pending.tick() <= 20) {
+                if (deviceAccess != null && (!worldDropped || isFinite(reqX, reqY, reqZ))) {
+                    Location placed = worldDropped ? new Location(player.getWorld(), reqX, reqY, reqZ) : null;
+                    binding = deviceAccess.bindBoombox(player, pending.id(), placed);
+                }
+                if (binding == null) {
+                    sendBoomboxSource(player, clientId, null, false);
+                    return;
+                }
+                center = binding.relayPosition();
+            } else {
+                boolean allowed = player.isOp() || (deviceAccess != null && deviceAccess.hasAntennaBoombox(player));
+                if (!allowed) return;
+                Location playerLoc = player.getLocation().add(0, 1, 0);
+                if (worldDropped && isFinite(reqX, reqY, reqZ)) {
+                    Location candidate = new Location(player.getWorld(), reqX, reqY, reqZ);
+                    if (candidate.distanceSquared(playerLoc) <= MAX_DROP_DIST_SQ) {
+                        center = candidate;
+                        dropped = true;
+                    } else {
+                        center = playerLoc;
+                    }
                 } else {
                     center = playerLoc;
                 }
-            } else {
-                center = playerLoc;
             }
         }
-
         lastStart.put(owner, tick);
         stop(owner);
         Stream stream = new Stream(
             player, clientId, nextRelayId++, (byte) sourceType,
             center, dropped, radius, sampleRate, Math.clamp(volume, 0f, 1f), meta, tick
         );
+        stream.boombox = binding;
         streams.put(owner, stream);
+        if (binding != null) {
+            stream.personal = binding.personal(player);
+            sendBoomboxSource(player, clientId, center, stream.personal);
+        }
         refresh(stream, false);
     }
 
@@ -165,11 +209,13 @@ final class RadioRelay implements PluginMessageListener, Listener {
         boolean paused = in.readBoolean();
         if (!Float.isFinite(volume) || in.available() != 0) return;
 
-        if (stream.paused && !paused) stream.lastChunk = tick;
         stream.volume = Math.clamp(volume, 0f, 1f);
-        stream.paused = paused;
+        if (stream.requestedPause == null || stream.requestedPause == paused) {
+            stream.requestedPause = null;
+            setPaused(stream, paused);
+        }
 
-        if (stream.sourceType == SOURCE_BOOMBOX) {
+        if (stream.sourceType == SOURCE_BOOMBOX && stream.boombox == null) {
             Location playerLoc = player.getLocation().add(0, 1, 0);
             if (worldDropped && isFinite(reqX, reqY, reqZ)) {
                 Location candidate = new Location(player.getWorld(), reqX, reqY, reqZ);
@@ -212,11 +258,25 @@ final class RadioRelay implements PluginMessageListener, Listener {
 
     private void tick() {
         tick++;
+        pendingBindings.values().removeIf(binding -> tick - binding.tick() > 20);
         for (Stream stream : new ArrayList<>(streams.values())) {
             if (!stream.owner.isOnline() || stream.owner.getWorld() != stream.world
                 || (!stream.paused && tick - stream.lastChunk > 200)) {
                 stop(stream.owner.getUniqueId());
                 continue;
+            }
+            if (stream.boombox != null) {
+                Location position = stream.boombox.relayPosition();
+                if (position == null || position.getWorld() != stream.world) {
+                    stop(stream.owner.getUniqueId());
+                    continue;
+                }
+                boolean personal = stream.boombox.personal(stream.owner);
+                if (personal != stream.personal || (!personal && !position.equals(stream.center))) {
+                    sendBoomboxSource(stream.owner, stream.clientId, position, personal);
+                }
+                stream.personal = personal;
+                stream.center = position;
             }
             stream.tokens = Math.min(16, stream.tokens + 2);
             if (tick % 4 == 0) refresh(stream, true);
@@ -224,7 +284,7 @@ final class RadioRelay implements PluginMessageListener, Listener {
     }
 
     private void refresh(Stream stream, boolean sendUpdate) {
-        if (stream.sourceType == SOURCE_BOOMBOX && !stream.dropped) {
+        if (stream.sourceType == SOURCE_BOOMBOX && stream.boombox == null && !stream.dropped) {
             stream.center = stream.owner.getLocation().add(0, 1, 0);
         }
         Location center = stream.center;
@@ -276,6 +336,66 @@ final class RadioRelay implements PluginMessageListener, Listener {
         }));
     }
 
+    private Stream stationAt(Location center) {
+        for (Stream stream : streams.values()) {
+            if (stream.sourceType == SOURCE_STATION && stream.center.equals(center)) return stream;
+        }
+        return null;
+    }
+
+    boolean toggleStation(Location center) {
+        Stream stream = stationAt(center);
+        if (stream == null) return false;
+        if (!stream.owner.getListeningPluginChannels().contains(PAUSE_OUT)) return true;
+        boolean paused = !stream.paused;
+        stream.requestedPause = paused;
+        setPaused(stream, paused);
+        broadcastUpdate(stream);
+        stream.owner.sendPluginMessage(plugin, PAUSE_OUT, packet(out -> {
+            writeVarInt(out, stream.clientId);
+            out.writeBoolean(paused);
+        }));
+        return true;
+    }
+
+    StationState stationState(Location center) {
+        Stream stream = stationAt(center);
+        if (stream == null) return null;
+        long elapsed = stream.elapsedTicks + (stream.paused ? 0 : tick - stream.resumedAt);
+        return new StationState(stream.meta, stream.paused, (int) (elapsed / 20), stream.queue);
+    }
+
+    private void setPaused(Stream stream, boolean paused) {
+        if (stream.paused == paused) return;
+        if (paused) stream.elapsedTicks += tick - stream.resumedAt;
+        else stream.lastChunk = stream.resumedAt = tick;
+        stream.paused = paused;
+    }
+
+    private void readStationQueue(Stream stream, DataInputStream in) throws IOException {
+        if (stream.sourceType != SOURCE_STATION) return;
+        int number = readVarInt(in);
+        int total = readVarInt(in);
+        int count = in.readUnsignedByte();
+        if (number < 0 || total < number || total > 200 || count > 5) return;
+        int[] numbers = new int[count];
+        String[] labels = new String[count];
+        for (int i = 0; i < count; i++) {
+            numbers[i] = readVarInt(in);
+            if (numbers[i] < 1 || numbers[i] > total) return;
+            labels[i] = readString(in, 768).replaceAll("[\\p{Cntrl}]", " ");
+        }
+        if (in.available() == 0) stream.queue = new StationQueue(number, total, numbers, labels);
+    }
+
+    record StationState(TrackMeta track, boolean paused, int elapsed, StationQueue queue) {}
+    record StationQueue(int number, int total, int[] numbers, String[] labels) {}
+
+    void stopStation(Location center) {
+        Stream stream = stationAt(center);
+        if (stream != null) stop(stream.owner.getUniqueId());
+    }
+
     private void stopStationAt(World world, Location center) {
         for (Stream s : new ArrayList<>(streams.values())) {
             if (s.sourceType == SOURCE_STATION && s.world == world
@@ -290,13 +410,43 @@ final class RadioRelay implements PluginMessageListener, Listener {
         UUID playerId = event.getPlayer().getUniqueId();
         stop(playerId);
         lastStart.remove(playerId);
+        pendingBindings.remove(playerId);
         for (Stream stream : streams.values()) stream.listeners.remove(event.getPlayer());
+    }
+
+    void stopBoombox(BoomboxBinding binding) {
+        for (Stream stream : streams.values()) {
+            if (stream.boombox == binding) {
+                stop(stream.owner.getUniqueId());
+                return;
+            }
+        }
+    }
+
+    private void sendBoomboxSource(Player owner, int clientId, Location position, boolean personal) {
+        if (!owner.isOnline() || !owner.getListeningPluginChannels().contains(SOURCE_OUT)) return;
+        owner.sendPluginMessage(plugin, SOURCE_OUT, packet(out -> {
+            writeVarInt(out, clientId);
+            out.writeByte(position == null ? 0 : personal ? 1 : 2);
+            if (position != null && !personal) writePosition(out, position);
+        }));
     }
 
     private void stop(UUID owner) {
         Stream stream = streams.remove(owner);
         if (stream != null) {
             for (Player listener : stream.listeners) sendStop(listener, stream);
+            if (stream.boombox != null) {
+                stream.boombox.close();
+                sendBoomboxSource(stream.owner, stream.clientId, null, false);
+            }
+            if (stream.sourceType == SOURCE_STATION && stream.owner.isOnline()
+                && stream.owner.getListeningPluginChannels().contains(PAUSE_OUT)) {
+                stream.owner.sendPluginMessage(plugin, PAUSE_OUT, packet(out -> {
+                    writeVarInt(out, stream.clientId);
+                    out.writeByte(2);
+                }));
+            }
         }
     }
 
@@ -390,7 +540,7 @@ final class RadioRelay implements PluginMessageListener, Listener {
         void write(DataOutputStream out) throws IOException;
     }
 
-    private record TrackMeta(
+    record TrackMeta(
         String sha256, String sourceUrl, String source,
         String artist, String title, int durationSec, int labelColor
     ) {}
@@ -407,6 +557,8 @@ final class RadioRelay implements PluginMessageListener, Listener {
         final int sampleRate;
         final TrackMeta meta;
         Location center;
+        BoomboxBinding boombox;
+        boolean personal;
         boolean dropped;
         Set<Player> listeners = new HashSet<>();
         final Deque<BufferedChunk> ring = new ArrayDeque<>(RING_SIZE);
@@ -415,6 +567,10 @@ final class RadioRelay implements PluginMessageListener, Listener {
         int tokens = 16;
         float volume;
         boolean paused;
+        Boolean requestedPause;
+        long resumedAt;
+        long elapsedTicks;
+        StationQueue queue = new StationQueue(0, 0, new int[0], new String[0]);
 
         Stream(Player owner, int clientId, int relayId, byte sourceType, Location center,
                boolean dropped, int radius, int sampleRate, float volume, TrackMeta meta, long tick) {
@@ -430,6 +586,7 @@ final class RadioRelay implements PluginMessageListener, Listener {
             this.volume = volume;
             this.meta = meta;
             this.lastChunk = tick;
+            this.resumedAt = tick;
         }
     }
 }

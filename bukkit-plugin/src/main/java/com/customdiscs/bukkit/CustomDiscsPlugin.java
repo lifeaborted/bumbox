@@ -8,7 +8,7 @@ public final class CustomDiscsPlugin extends JavaPlugin {
     @Override
     public void onEnable() {
         RadioRelay relay = new RadioRelay(this);
-        devices = new Devices(this);
+        devices = new Devices(this, relay);
         relay.setDeviceAccess(devices);
         relay.register();
         getLogger().info("Custom Discs radio relay enabled.");

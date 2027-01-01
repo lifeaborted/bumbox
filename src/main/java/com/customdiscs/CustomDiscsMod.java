@@ -207,7 +207,7 @@ public class CustomDiscsMod implements ModInitializer {
     public static final Block RECORD_PLAYER_BLOCK = Registry.register(
         BuiltInRegistries.BLOCK, id("record_player"),
         new RecordPlayerBlock(BlockBehaviour.Properties.of()
-            .strength(2.5F).sound(SoundType.WOOD).noOcclusion())
+            .strength(2.0F, 3.0F).sound(SoundType.WOOD).noOcclusion())
     );
 
     public static final Item RECORD_PLAYER_ITEM = Registry.register(

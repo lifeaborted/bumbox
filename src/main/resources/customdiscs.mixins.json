@@ -18,6 +18,7 @@
     "BukkitDeviceScreenMixin",
     "BukkitBlockItemMixin",
     "BukkitStationDisplayMixin",
+    "BukkitBreakingProgressAccessor",
     "BukkitStationMiningMixin"
   ],
   "injectors": {
