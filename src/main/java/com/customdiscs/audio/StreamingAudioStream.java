@@ -240,11 +240,22 @@ public final class StreamingAudioStream implements PcmAudioSource {
             decodeElementaryProgressive(probe, rawInput);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
-        } catch (Exception ex) {
+        } catch (Throwable ex) {
+            if (ex instanceof VirtualMachineError vme && !(ex instanceof StackOverflowError)) {
+                throw vme;
+            }
+            if (ex instanceof Error) {
+                LOGGER.error("StreamingAudioStream: fatal decoder error", ex);
+            }
             if (!closed.get()) {
                 if (formatReady.getCount() > 0) {
-                    initError = ex instanceof IOException io ? io : new IOException("Ошибка потокового декодера: " + ex.getMessage(), ex);
-                } else {
+                    String detail = ex.getMessage() != null && !ex.getMessage().isBlank()
+                        ? ex.getClass().getSimpleName() + ": " + ex.getMessage()
+                        : ex.getClass().getSimpleName();
+                    initError = ex instanceof IOException io
+                        ? io
+                        : new IOException("Ошибка потокового декодера: " + detail, ex);
+                } else if (!(ex instanceof Error)) {
                     LOGGER.warn("Streaming decode ended unexpectedly: {}", ex.getMessage());
                 }
             }

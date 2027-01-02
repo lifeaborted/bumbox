@@ -13,6 +13,8 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +27,7 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.arg
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.literal;
 
 public final class BukkitRecordingClient {
+    private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     private static final int CHUNK_BYTES = 16384;
     private static int generation;
     private static volatile boolean preparing;
@@ -90,12 +93,15 @@ public final class BukkitRecordingClient {
                     startUpload(audio, title, status != null, null);
                     if (status != null) status.accept("Отправка записи на сервер…");
                 });
-            } catch (Exception ex) {
+            } catch (Exception | LinkageError ex) {
+                LOGGER.error("BukkitRecordingClient: failed to prepare local file {}", file, ex);
                 client.execute(() -> {
                     if (generation != request) return;
                     preparing = false;
                     progress = 0.0f;
-                    String error = "Не удалось открыть MP3, AAC или M4A.";
+                    String error = ex instanceof LinkageError
+                        ? ("Ошибка декодера: " + ex.getClass().getSimpleName())
+                        : "Не удалось открыть MP3, AAC или M4A.";
                     if (status != null) status.accept(error);
                     else feedback(error);
                 });
@@ -202,9 +208,11 @@ public final class BukkitRecordingClient {
                             : ("Готово: записано треков — " + doneCount));
                     }
                 });
-            } catch (Exception ex) {
+            } catch (Exception | LinkageError ex) {
+                LOGGER.error("BukkitRecordingClient: failed to prepare URL {}", url, ex);
                 String msg = ex.getMessage() != null && !ex.getMessage().isBlank()
-                    ? ex.getMessage() : ex.getClass().getSimpleName();
+                    ? (ex instanceof LinkageError ? ex.getClass().getSimpleName() + ": " + ex.getMessage() : ex.getMessage())
+                    : ex.getClass().getSimpleName();
                 client.execute(() -> {
                     if (generation != request) return;
                     preparing = false;

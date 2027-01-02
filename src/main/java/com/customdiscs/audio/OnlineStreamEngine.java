@@ -149,14 +149,27 @@ public final class OnlineStreamEngine {
                 if (nextTrack != null && PLAYBACK_GEN.get() == gen) {
                     prefetchAsync(nextTrack);
                 }
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
+                if (ex instanceof VirtualMachineError vme && !(ex instanceof StackOverflowError)) {
+                    throw vme;
+                }
                 if (opened != null) {
                     try { opened.close(); } catch (IOException ignored) {}
                 }
+                if (ex instanceof LinkageError) {
+                    LOGGER.error("OnlineStreamEngine: linkage error while streaming {}", track.url(), ex);
+                } else if (PLAYBACK_GEN.get() == gen) {
+                    LOGGER.error("OnlineStreamEngine: failed to stream {}", track.url(), ex);
+                }
                 if (PLAYBACK_GEN.get() != gen) return;
-                LOGGER.warn("OnlineStreamEngine: failed to stream {}: {}", track.url(), ex.getMessage());
-                String msg = ex.getMessage() != null && !ex.getMessage().isBlank()
-                    ? ex.getMessage() : ex.getClass().getSimpleName();
+                String msg;
+                if (ex instanceof LinkageError) {
+                    msg = ex.getClass().getSimpleName()
+                        + (ex.getMessage() != null && !ex.getMessage().isBlank() ? ": " + ex.getMessage() : "");
+                } else {
+                    msg = ex.getMessage() != null && !ex.getMessage().isBlank()
+                        ? ex.getMessage() : ex.getClass().getSimpleName();
+                }
                 Minecraft.getInstance().execute(() -> {
                     if (PLAYBACK_GEN.get() == gen) onErrorOnMainThread.accept(msg);
                 });
@@ -215,8 +228,15 @@ public final class OnlineStreamEngine {
                     prefetched = slot;
                 }
                 LOGGER.debug("OnlineStreamEngine: prefetched next track {}", data.displayName());
-            } catch (Exception ex) {
-                LOGGER.debug("OnlineStreamEngine: prefetch skipped for {}: {}", nextTrack.title(), ex.getMessage());
+            } catch (Throwable ex) {
+                if (ex instanceof VirtualMachineError vme && !(ex instanceof StackOverflowError)) {
+                    throw vme;
+                }
+                if (ex instanceof LinkageError) {
+                    LOGGER.warn("OnlineStreamEngine: prefetch linkage error for {}", nextTrack.title(), ex);
+                } else {
+                    LOGGER.debug("OnlineStreamEngine: prefetch skipped for {}: {}", nextTrack.title(), ex.getMessage());
+                }
             }
         });
     }
@@ -275,15 +295,22 @@ public final class OnlineStreamEngine {
         }
         if (artworkUrl == null || artworkUrl.isBlank()) return;
         AudioExecutors.IO_EXECUTOR.submit(() -> {
-            BufferedImage sq = CoverArt.fetchSquareImage(artworkUrl);
-            if (sq == null) return;
-            byte[] rgb64 = CoverArt.toHudRgb64(sq);
-            if (rgb64 != null) {
-                if (COVER_RGB_CACHE.size() > 64) COVER_RGB_CACHE.clear();
-                COVER_RGB_CACHE.put(key, rgb64);
-                stream.setCoverRgb(rgb64);
+            try {
+                BufferedImage sq = CoverArt.fetchSquareImage(artworkUrl);
+                if (sq == null) return;
+                byte[] rgb64 = CoverArt.toHudRgb64(sq);
+                if (rgb64 != null) {
+                    if (COVER_RGB_CACHE.size() > 64) COVER_RGB_CACHE.clear();
+                    COVER_RGB_CACHE.put(key, rgb64);
+                    stream.setCoverRgb(rgb64);
+                }
+                RecordPlayerCoverTextures.registerMemoryCover(key, sq);
+            } catch (Throwable ex) {
+                if (ex instanceof VirtualMachineError vme && !(ex instanceof StackOverflowError)) {
+                    throw vme;
+                }
+                LOGGER.debug("OnlineStreamEngine: cover fetch failed for {}: {}", artworkUrl, ex.toString());
             }
-            RecordPlayerCoverTextures.registerMemoryCover(key, sq);
         });
     }
 }

@@ -237,10 +237,11 @@ public class DiscRecorderScreen extends AbstractContainerScreen<DiscRecorderMenu
                     busy = false;
                     setButtonsActive(true);
                 });
-            } catch (Exception ex) {
+            } catch (Exception | LinkageError ex) {
                 LOGGER.error("Failed to record disc from URL: {}", url, ex);
                 String msg = ex.getMessage() != null && !ex.getMessage().isBlank()
-                    ? ex.getMessage() : ex.getClass().getSimpleName();
+                    ? (ex instanceof LinkageError ? ex.getClass().getSimpleName() + ": " + ex.getMessage() : ex.getMessage())
+                    : ex.getClass().getSimpleName();
                 minecraft.execute(() -> {
                     statusText = "Ошибка: " + msg;
                     progress = 0f;

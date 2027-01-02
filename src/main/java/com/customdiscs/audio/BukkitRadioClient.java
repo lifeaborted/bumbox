@@ -8,6 +8,8 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +18,7 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.arg
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.literal;
 
 public final class BukkitRadioClient {
+    private static final Logger LOGGER = LoggerFactory.getLogger("customdiscs");
     private static final ResourceLocation CAPABILITY = CustomDiscsMod.id("bukkit_radio_v1");
     private static BoomboxSoundInstance sound;
     private static int generation;
@@ -59,9 +62,15 @@ public final class BukkitRadioClient {
                         || mc.player == null || !ClientPlayNetworking.canSend(CAPABILITY)) return;
                     start(mc, decoded);
                 });
-            } catch (Exception ex) {
+            } catch (Exception | LinkageError ex) {
+                LOGGER.error("BukkitRadioClient: failed to open audio file {}", file, ex);
                 mc.execute(() -> {
-                    if (request == generation) feedback("Не удалось открыть аудиофайл. Проверь путь и формат MP3, AAC или M4A.");
+                    if (request == generation) {
+                        String msg = ex instanceof LinkageError
+                            ? ("Ошибка декодера: " + ex.getClass().getSimpleName())
+                            : "Не удалось открыть аудиофайл. Проверь путь и формат MP3, AAC или M4A.";
+                        feedback(msg);
+                    }
                 });
             }
         });

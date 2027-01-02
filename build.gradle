@@ -1,3 +1,8 @@
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.commons.ClassRemapper
+import org.objectweb.asm.commons.Remapper
+
 plugins {
     id 'fabric-loom' version '1.7.4'
     id 'maven-publish'
@@ -18,24 +23,123 @@ repositories {
     mavenCentral()
 }
 
+configurations {
+    shaded
+    implementation.extendsFrom(shaded)
+}
+
 dependencies {
     minecraft "com.mojang:minecraft:1.21.1"
     mappings loom.officialMojangMappings()
     modImplementation "net.fabricmc:fabric-loader:0.16.10"
     modImplementation "net.fabricmc.fabric-api:fabric-api:0.116.7+1.21.1"
 
-    // Чистые Java-декодеры (упаковываются внутрь итогового .jar через Jar-in-Jar)
-    implementation 'javazoom:jlayer:1.0.1'
-    include 'javazoom:jlayer:1.0.1'
-
-    implementation 'com.tianscar.javasound:jaad:0.9.4'
-    include 'com.tianscar.javasound:jaad:0.9.4'
-
-    implementation 'com.google.zxing:core:3.5.3'
-    include 'com.google.zxing:core:3.5.3'
+    // Чистые Java-декодеры и QR-библиотека: шейдятся и релокируются внутрь JAR,
+    // чтобы не конфликтовать с копиями JAAD/ZXing в других модах (например, Citadel и Data Anchor).
+    shaded 'javazoom:jlayer:1.0.1'
+    shaded 'com.tianscar.javasound:jaad:0.9.4'
+    shaded 'com.google.zxing:core:3.5.3'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def libraryRelocations = [
+    'net/sourceforge/jaad/': 'com/customdiscs/internal/jaad/',
+    'javazoom/jl/'         : 'com/customdiscs/internal/jlayer/',
+    'com/google/zxing/'    : 'com/customdiscs/internal/zxing/'
+]
+
+def relocatedDevJar = layout.buildDirectory.file("tmp/relocatedJar/${base.archivesName.get()}-${version}-relocated.jar")
+
+def relocateShadedLibs = tasks.register('relocateShadedLibs') {
+    group = 'build'
+    description = 'Shades and relocates JAAD, JLayer, and ZXing into com.customdiscs.internal.* without nested JARs.'
+    def modJarProvider = tasks.named('jar').flatMap { it.archiveFile }
+    inputs.file(modJarProvider).withPathSensitivity(PathSensitivity.NONE)
+    inputs.files(configurations.shaded).withPathSensitivity(PathSensitivity.NONE)
+    outputs.file(relocatedDevJar)
+    doLast {
+        def shadedFiles = configurations.shaded.resolve()
+        def outFile = relocatedDevJar.get().asFile
+        outFile.parentFile.mkdirs()
+
+        def remapInternalName = { String name ->
+            if (name == null) return null
+            for (entry in libraryRelocations.entrySet()) {
+                if (name.startsWith(entry.key)) {
+                    return entry.value + name.substring(entry.key.length())
+                }
+            }
+            return name
+        }
+
+        def asmRemapper = new Remapper() {
+            @Override
+            String map(String internalName) {
+                return remapInternalName(internalName)
+            }
+        }
+
+        def remapClassBytes = { byte[] bytes ->
+            def reader = new ClassReader(bytes)
+            def writer = new ClassWriter(0)
+            reader.accept(new ClassRemapper(writer, asmRemapper), 0)
+            return writer.toByteArray()
+        }
+
+        def writtenEntries = new HashSet<String>()
+        new java.util.jar.JarOutputStream(new BufferedOutputStream(new FileOutputStream(outFile))).withCloseable { jos ->
+            def writeEntry = { String name, byte[] data ->
+                if (writtenEntries.add(name)) {
+                    def ze = new java.util.zip.ZipEntry(name)
+                    jos.putNextEntry(ze)
+                    jos.write(data)
+                    jos.closeEntry()
+                }
+            }
+
+            // 1. Классы и ресурсы самого мода
+            new java.util.zip.ZipFile(modJarProvider.get().asFile).withCloseable { modZip ->
+                def entries = modZip.entries()
+                while (entries.hasMoreElements()) {
+                    def entry = entries.nextElement()
+                    if (entry.isDirectory()) continue
+                    def name = entry.name
+                    byte[] bytes = modZip.getInputStream(entry).withCloseable { it.readAllBytes() }
+                    if (name.endsWith('.class')) {
+                        bytes = remapClassBytes(bytes)
+                    }
+                    writeEntry(name, bytes)
+                }
+            }
+
+            // 2. Шейдим и релокируем сторонние библиотеки (без META-INF и module-info.class)
+            shadedFiles.each { libFile ->
+                new java.util.zip.ZipFile(libFile).withCloseable { libZip ->
+                    def entries = libZip.entries()
+                    while (entries.hasMoreElements()) {
+                        def entry = entries.nextElement()
+                        if (entry.isDirectory()) continue
+                        def name = entry.name
+                        if (name.startsWith('META-INF/') || name == 'module-info.class') continue
+                        byte[] bytes = libZip.getInputStream(entry).withCloseable { it.readAllBytes() }
+                        String targetName = remapInternalName(name)
+                        if (name.endsWith('.class')) {
+                            bytes = remapClassBytes(bytes)
+                        }
+                        writeEntry(targetName, bytes)
+                    }
+                }
+            }
+        }
+        println "relocateShadedLibs: OK -> ${outFile.name} (${shadedFiles.collect { it.name }.join(', ')})"
+    }
+}
+
+tasks.named('remapJar') {
+    dependsOn relocateShadedLibs
+    inputFile.set(relocatedDevJar)
 }
 
 tasks.named('test') {
@@ -109,11 +213,90 @@ def verifyJar = tasks.register('verifyJar') {
             if (!lang.contains('item.customdiscs.boombox')) {
                 throw new GradleException('В JAR отсутствует локализация бумбокса')
             }
+
+            // Проверка отсутствия вложенных JAR и старых (нерелокированных) пакетов библиотек
+            def forbiddenPrefixes = [
+                'META-INF/jars/',
+                'net/sourceforge/jaad/',
+                'javazoom/jl/',
+                'com/google/zxing/'
+            ]
+            def zipEntries = zip.entries()
+            while (zipEntries.hasMoreElements()) {
+                def entryName = zipEntries.nextElement().name
+                for (prefix in forbiddenPrefixes) {
+                    if (entryName.startsWith(prefix)) {
+                        throw new GradleException("В итоговом JAR найден запрещённый дублирующий путь: ${entryName}")
+                    }
+                }
+            }
+
+            // Проверка наличия релокированных классов и ресурсов
+            def requiredRelocated = [
+                'com/customdiscs/internal/jaad/aac/Receiver.class',
+                'com/customdiscs/internal/jaad/aac/Decoder.class',
+                'com/customdiscs/internal/jaad/SampleBuffer.class',
+                'com/customdiscs/internal/jlayer/decoder/Bitstream.class',
+                'com/customdiscs/internal/jlayer/decoder/Decoder.class',
+                'com/customdiscs/internal/jlayer/decoder/JavaLayerUtils.class',
+                'com/customdiscs/internal/jlayer/decoder/sfd.ser',
+                'com/customdiscs/internal/jlayer/decoder/l3reorder.ser',
+                'com/customdiscs/internal/zxing/qrcode/QRCodeWriter.class'
+            ]
+            requiredRelocated.each { path ->
+                if (zip.getEntry(path) == null) {
+                    throw new GradleException("В итоговом JAR нет релокированного файла: ${path}")
+                }
+            }
+
+            // Проверка, что в байткоде ключевых классов не осталось ссылок на старые пакеты
+            def scanTargets = [
+                'com/customdiscs/audio/StreamingAudioStream.class',
+                'com/customdiscs/audio/PureJavaAudioDecoder.class',
+                'com/customdiscs/ui/AuthScreen.class'
+            ]
+            def oldPackageRefs = ['net/sourceforge/jaad/', 'javazoom/jl/', 'com/google/zxing/']
+            scanTargets.each { clsPath ->
+                def e = zip.getEntry(clsPath)
+                if (e == null) {
+                    throw new GradleException("В итоговом JAR отсутствует класс для проверки: ${clsPath}")
+                }
+                def content = new String(zip.getInputStream(e).withCloseable { it.readAllBytes() }, java.nio.charset.StandardCharsets.ISO_8859_1)
+                oldPackageRefs.each { oldRef ->
+                    if (content.contains(oldRef)) {
+                        throw new GradleException("В классе ${clsPath} осталась ссылка на старый пакет: ${oldRef}")
+                    }
+                }
+            }
         } finally {
             zip.close()
         }
+
+        // Изолированный smoke-check релокированных классов и ресурсов (без classpath Minecraft/других модов)
+        def cl = new URLClassLoader([jarFile.toURI().toURL()] as URL[], (ClassLoader) null)
+        try {
+            def receiverCls = cl.loadClass('com.customdiscs.internal.jaad.aac.Receiver')
+            cl.loadClass('com.customdiscs.internal.jaad.aac.Decoder')
+            def sampleBuf = cl.loadClass('com.customdiscs.internal.jaad.SampleBuffer').getDeclaredConstructor().newInstance()
+            if (!receiverCls.isInstance(sampleBuf)) {
+                throw new GradleException('Relocated JAAD SampleBuffer не реализует relocated Receiver')
+            }
+
+            cl.loadClass('com.customdiscs.internal.jlayer.decoder.Decoder').getDeclaredConstructor().newInstance()
+            def jlUtils = cl.loadClass('com.customdiscs.internal.jlayer.decoder.JavaLayerUtils')
+            def sfdStream = jlUtils.getMethod('getResourceAsStream', String.class).invoke(null, 'sfd.ser')
+            if (sfdStream == null) {
+                throw new GradleException('Relocated JLayer JavaLayerUtils.getResourceAsStream("sfd.ser") вернул null')
+            }
+            sfdStream.close()
+
+            cl.loadClass('com.customdiscs.internal.zxing.qrcode.QRCodeWriter').getDeclaredConstructor().newInstance()
+        } finally {
+            cl.close()
+        }
+
         verificationReport.get().asFile.setText(required.join('\n') + '\n', 'UTF-8')
-        println "verifyJar: OK -> ${jarFile.name} (${required.size()} обязательных файлов)"
+        println "verifyJar: OK -> ${jarFile.name} (${required.size()} обязательных файлов + shaded/relocated smoke-check)"
     }
 }
 
