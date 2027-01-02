@@ -53,11 +53,13 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     private static final int VOLUME_Y = 49;
 
     private static final int LIST_X = 8;
-    private static final int LIST_Y = 96;
+    private static final int LIST_Y = 79;
     private static final int LIST_W = 214;
-    private static final int LIST_ROW_H = 13;
-    private static final int LIST_VISIBLE_ROWS = 7;
+    private static final int LIST_ROW_H = 11;
+    private static final int LIST_VISIBLE_ROWS = 5;
     private static final int LIST_H = LIST_VISIBLE_ROWS * LIST_ROW_H + 1;
+    private static final int SERVICES_Y = 63;
+    private static final int CONTROLS_Y = LIST_Y + LIST_H + 3;
     private static final int SCROLLBAR_W = 6;
     private static final int SCROLLBAR_X = LIST_X + LIST_W - SCROLLBAR_W - 1;
 
@@ -78,6 +80,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     private static volatile long streamPausedSinceMs;
 
     private final EqualizerSidePanel eqPanel = new EqualizerSidePanel();
+    private boolean inlineEqualizer;
 
     private int scrollOffset = 0;
     private boolean draggingVolume;
@@ -90,10 +93,10 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     private Button ytTabBtn;
     private Button scTabBtn;
     private Button prevBtn;
-    private Button playBtn;
+    private PlaybackButton playBtn;
     private Button nextBtn;
-    private Button shuffleBtn;
-    private Button repeatBtn;
+    private PlaybackButton shuffleBtn;
+    private PlaybackButton repeatBtn;
     private Button discTabBtn;
     private String catalogService;
     private String catalogStatus = "";
@@ -110,6 +113,8 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
     @Override
     protected void init() {
         super.init();
+        int combinedWidth = imageWidth + EqualizerSidePanel.GAP + EqualizerSidePanel.WIDTH;
+        inlineEqualizer = width < combinedWidth + 8;
         int x = leftPos;
         int y = topPos;
         hadDiscInSlot = menu.discData() != null;
@@ -121,38 +126,57 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
 
         eqToggleBtn = addRenderableWidget(Button.builder(
             Component.literal("EQ"), b -> {
-                EqualizerSidePanel.toggle();
-                eqPanel.syncWidgets();
+                eqPanel.toggleVisibility();
+                leftPos = eqPanel.centerLayout(width, imageWidth, leftPos, children());
+                updatePlayerWidgets();
             }).bounds(x + imageWidth - 30, y + 2, 24, 13).build());
 
-        // Строка управления воспроизведением (y = 63)
-        prevBtn = addRenderableWidget(Button.builder(Component.literal("|<"), b -> onPrev())
-            .bounds(x + 8, y + 63, 26, 14).build());
-        playBtn = addRenderableWidget(Button.builder(Component.literal("▶"), b -> onTogglePause())
-            .bounds(x + 36, y + 63, 54, 14).build());
-        nextBtn = addRenderableWidget(Button.builder(Component.literal(">|"), b -> onNext())
-            .bounds(x + 92, y + 63, 26, 14).build());
-        shuffleBtn = addRenderableWidget(Button.builder(Component.literal("S"), b -> onToggleShuffle())
-            .bounds(x + 122, y + 63, 49, 14).build());
-        repeatBtn = addRenderableWidget(Button.builder(Component.literal("R"), b -> onToggleRepeat())
-            .bounds(x + 173, y + 63, 49, 14).build());
+        prevBtn = addRenderableWidget(new PlaybackButton(x + 8, y + CONTROLS_Y, 26, PlaybackButton.Icon.PREVIOUS,
+            "gui.customdiscs.playback.previous", b -> onPrev()));
+        playBtn = addRenderableWidget(new PlaybackButton(x + 36, y + CONTROLS_Y, 54, PlaybackButton.Icon.PLAY,
+            "gui.customdiscs.boombox.play", b -> onTogglePause()));
+        nextBtn = addRenderableWidget(new PlaybackButton(x + 92, y + CONTROLS_Y, 26, PlaybackButton.Icon.NEXT,
+            "gui.customdiscs.playback.next", b -> onNext()));
+        shuffleBtn = addRenderableWidget(new PlaybackButton(x + 122, y + CONTROLS_Y, 49, PlaybackButton.Icon.SHUFFLE,
+            "gui.customdiscs.playback.shuffle", b -> onToggleShuffle()));
+        repeatBtn = addRenderableWidget(new PlaybackButton(x + 173, y + CONTROLS_Y, 49, PlaybackButton.Icon.REPEAT,
+            "gui.customdiscs.playback.repeat", b -> onToggleRepeat()));
 
-        // Строка вкладок платформ (y = 79) — Акк. в шапке окна
+        int serviceCount = bukkit ? 5 : 4;
+        int serviceGap = bukkit ? 1 : 2;
+        int serviceWidth = (LIST_W - (serviceCount - 1) * serviceGap) / serviceCount;
+        int serviceStep = serviceWidth + serviceGap;
         vkTabBtn = addRenderableWidget(Button.builder(Component.literal("VK"), b -> selectService("vk"))
-            .bounds(x + 8, y + 79, 36, 14).build());
+            .bounds(x + LIST_X, y + SERVICES_Y, serviceWidth, 14).build());
         yaTabBtn = addRenderableWidget(Button.builder(Component.literal("Янд"), b -> selectService("yandex"))
-            .bounds(x + 46, y + 79, 40, 14).build());
+            .bounds(x + LIST_X + serviceStep, y + SERVICES_Y, serviceWidth, 14).build());
         ytTabBtn = addRenderableWidget(Button.builder(Component.literal("YT"), b -> selectService("youtube"))
-            .bounds(x + 88, y + 79, 32, 14).build());
+            .bounds(x + LIST_X + 2 * serviceStep, y + SERVICES_Y, serviceWidth, 14).build());
         scTabBtn = addRenderableWidget(Button.builder(Component.literal("SC"), b -> selectService("soundcloud"))
-            .bounds(x + 122, y + 79, 32, 14).build());
+            .bounds(x + LIST_X + 3 * serviceStep, y + SERVICES_Y, serviceWidth, 14).build());
+        discTabBtn = null;
         if (bukkit) {
             discTabBtn = addRenderableWidget(Button.builder(Component.literal("Диск"), button -> closeCatalog())
-                .bounds(x + 156, y + 79, 34, 14).build());
+                .bounds(x + LIST_X + 4 * serviceStep, y + SERVICES_Y, serviceWidth, 14).build());
         }
         updateSourceButtons();
 
-        eqPanel.init(x + imageWidth + EqualizerSidePanel.GAP, y, this::addRenderableWidget);
+        int eqX = inlineEqualizer ? x + (imageWidth - EqualizerSidePanel.WIDTH) / 2
+            : x + imageWidth + EqualizerSidePanel.GAP;
+        eqPanel.init(eqX, inlineEqualizer ? y + 16 : y, inlineEqualizer, this::addRenderableWidget);
+        leftPos = eqPanel.centerLayout(width, imageWidth, leftPos, children());
+        updatePlayerWidgets();
+    }
+
+    private boolean showingInlineEqualizer() {
+        return inlineEqualizer && eqPanel.isVisible();
+    }
+
+    private void updatePlayerWidgets() {
+        boolean visible = !showingInlineEqualizer();
+        prevBtn.visible = playBtn.visible = nextBtn.visible = shuffleBtn.visible = repeatBtn.visible = visible;
+        vkTabBtn.visible = yaTabBtn.visible = ytTabBtn.visible = scTabBtn.visible = visible;
+        if (discTabBtn != null) discTabBtn.visible = visible;
     }
 
     private RecordPlayerBlockEntity blockEntity() {
@@ -619,6 +643,18 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
 
         ModUiTheme.drawPanel(g, x, y, imageWidth, imageHeight);
         ModUiTheme.drawHeaderAccent(g, x + 6, y + 4, 9, hasAntenna() ? ModUiTheme.ACCENT : ModUiTheme.BRASS);
+        if (!showingInlineEqualizer()) drawPlaybackBackground(g, x, y, mouseX, mouseY);
+
+        for (Slot slot : menu.slots) {
+            ModUiTheme.drawSlot(g, x + slot.x, y + slot.y);
+        }
+        int antX = x + RecordPlayerMenu.ANTENNA_X - 1;
+        int antY = y + RecordPlayerMenu.ANTENNA_Y - 1;
+        g.renderOutline(antX, antY, 18, 18, hasAntenna() ? ModUiTheme.ACCENT : ModUiTheme.BRASS);
+        eqPanel.render(g, font, mouseX, mouseY);
+    }
+
+    private void drawPlaybackBackground(GuiGraphics g, int x, int y, int mouseX, int mouseY) {
         ModUiTheme.drawWell(g, x + INFO_WELL_X, y + INFO_WELL_Y, INFO_WELL_W, INFO_WELL_H);
 
         // Список треков
@@ -668,17 +704,6 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         int fill = Math.round((VOLUME_WIDTH - 2) * ClientBoomboxController.volume());
         int knobX = Math.max(x + VOLUME_LEFT, Math.min(x + VOLUME_LEFT + VOLUME_WIDTH - 3, x + VOLUME_LEFT + fill));
         g.fill(knobX, y + VOLUME_Y - 2, knobX + 3, y + VOLUME_Y + 7, ModUiTheme.TEXT);
-
-        // Стандартные 18×18 слоты (диск, антенна, инвентарь 9×3 по центру, хотбар)
-        for (Slot slot : menu.slots) {
-            ModUiTheme.drawSlot(g, x + slot.x, y + slot.y);
-        }
-        int antX = x + RecordPlayerMenu.ANTENNA_X - 1;
-        int antY = y + RecordPlayerMenu.ANTENNA_Y - 1;
-        g.renderOutline(antX, antY, 18, 18, hasAntenna() ? ModUiTheme.ACCENT : ModUiTheme.BRASS);
-
-        // Выдвижная боковая панель эквалайзера справа
-        eqPanel.render(g, font, mouseX, mouseY);
     }
 
     static void drawScrollbar(GuiGraphics g, int sx, int sy, int sw, int sh,
@@ -708,18 +733,20 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         String badge = antenna ? "● Онл" : "○ Офф";
         g.drawString(font, badge, imageWidth - 64 - font.width(badge), 4,
             antenna ? ModUiTheme.MINT : ModUiTheme.MUTED, false);
+        if (showingInlineEqualizer()) return;
 
         var state = BukkitDeviceUi.state(menu);
         int trackIndex = state.getInt("customdiscs:track_index");
         boolean playingNow = bukkit ? state.getBoolean("customdiscs:playing") : isOnlineModeActive()
             ? !streamPaused
             : (be != null && be.isPlaying() && !be.isPaused());
-        if (playBtn != null) playBtn.setMessage(Component.literal(playingNow ? "Пауза" : "Играть"));
+        playBtn.show(playingNow ? PlaybackButton.Icon.PAUSE : PlaybackButton.Icon.PLAY,
+            playingNow ? "gui.customdiscs.boombox.pause" : "gui.customdiscs.boombox.play");
 
         boolean shufNow = bukkit ? state.getBoolean("customdiscs:shuffle") : isOnlineModeActive() ? shuffle : (be != null && be.isShuffle());
         boolean repNow = bukkit ? state.getBoolean("customdiscs:repeat") : isOnlineModeActive() ? ClientBoomboxController.repeat() : (be != null && be.isRepeat());
-        if (shuffleBtn != null) shuffleBtn.setMessage(Component.literal(shufNow ? "Перем*" : "Перем"));
-        if (repeatBtn != null) repeatBtn.setMessage(Component.literal(repNow ? "Повт*" : "Повт"));
+        shuffleBtn.setSelected(shufNow);
+        repeatBtn.setSelected(repNow);
 
         DiscTrackData cur = isOnlineModeActive() ? streamData : (be != null ? be.trackData() : menu.discData());
         if (bukkit && trackIndex >= 0 && trackIndex < menu.playlist().size()) cur = menu.playlist().get(trackIndex);
@@ -769,13 +796,6 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         String volLabel = "Громк: " + Math.round(ClientBoomboxController.volume() * 100.0f) + "%";
         g.drawString(font, volLabel, VOLUME_LEFT, 39, ModUiTheme.MUTED, false);
 
-        if (antenna && loadingFavorites) {
-            g.drawString(font, "Загр…", 160, 82, ModUiTheme.WARN, false);
-        } else if (antenna && !favorites.isEmpty()) {
-            String cnt = favorites.size() + " тр.";
-            g.drawString(font, cnt, 222 - font.width(cnt), 82, ModUiTheme.ACCENT, false);
-        }
-
         int durRight = SCROLLBAR_X - 4;
         int labelMaxW = durRight - (LIST_X + 4) - 30;
 
@@ -785,7 +805,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 int idx = scrollOffset + row;
                 if (idx >= list.size()) break;
                 TrackProviders.FavoriteTrack t = list.get(idx);
-                int ry = LIST_Y + row * LIST_ROW_H + 3;
+                int ry = LIST_Y + row * LIST_ROW_H + 2;
                 String label = (idx + 1) + ". " + t.artist() + " — " + t.title();
                 String dur = String.format(Locale.ROOT, "%d:%02d", t.durationSec() / 60, t.durationSec() % 60);
                 g.drawString(font, clip(label, labelMaxW), LIST_X + 4, ry,
@@ -801,7 +821,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 int idx = scrollOffset + row;
                 if (idx >= slotList.size()) break;
                 DiscTrackData t = slotList.get(idx);
-                int ry = LIST_Y + row * LIST_ROW_H + 3;
+                int ry = LIST_Y + row * LIST_ROW_H + 2;
                 String label = (idx + 1) + ". " + t.displayName();
                 String dur = String.format(Locale.ROOT, "%d:%02d", t.durationSec() / 60, t.durationSec() % 60);
                 g.drawString(font, clip(label, labelMaxW), LIST_X + 4, ry,
@@ -839,7 +859,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
         if (prevBtn != null) prevBtn.active = isOnlineModeActive() || menu.playlist().size() > 1;
         if (nextBtn != null) nextBtn.active = isOnlineModeActive() || menu.playlist().size() > 1;
         if (eqToggleBtn != null) {
-            eqToggleBtn.setMessage(Component.literal(EqualizerSidePanel.isOpen() ? "EQ<" : "EQ>"));
+            eqToggleBtn.setMessage(Component.literal(eqPanel.isVisible() ? "EQ<" : "EQ>"));
         }
         eqPanel.syncWidgets();
 
@@ -873,6 +893,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             if (eqPanel.mouseClicked(mouseX, mouseY, button)) {
                 return true;
             }
+            if (showingInlineEqualizer()) return super.mouseClicked(mouseX, mouseY, button);
             double rx = mouseX - leftPos;
             double ry = mouseY - topPos;
             if (rx >= VOLUME_LEFT - 4 && rx <= VOLUME_LEFT + VOLUME_WIDTH + 4
@@ -888,10 +909,10 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 applyScrollFromMouse(mouseY);
                 return true;
             }
-        if (hasAntenna() && !favorites.isEmpty()
+            if (hasAntenna() && !favorites.isEmpty()
                 && rx >= LIST_X && rx < SCROLLBAR_X - 2
-                && ry >= LIST_Y && ry < LIST_Y + LIST_H) {
-                int row = (int) ((ry - LIST_Y) / LIST_ROW_H);
+                && ry >= LIST_Y + 1 && ry < LIST_Y + LIST_H) {
+                int row = (int) ((ry - LIST_Y - 1) / LIST_ROW_H);
                 int idx = scrollOffset + row;
                 if (idx >= 0 && idx < favorites.size()) {
                     playFavorite(idx);
@@ -899,8 +920,8 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
                 }
             }
             if (BukkitDeviceUi.active(menu) && rx >= LIST_X && rx < SCROLLBAR_X - 2
-                && ry >= LIST_Y && ry < LIST_Y + LIST_H) {
-                int index = scrollOffset + (int) ((ry - LIST_Y) / LIST_ROW_H);
+                && ry >= LIST_Y + 1 && ry < LIST_Y + LIST_H) {
+                int index = scrollOffset + (int) ((ry - LIST_Y - 1) / LIST_ROW_H);
                 if (index < menu.playlist().size()) return BukkitDeviceUi.send(menu, BukkitDeviceUi.SELECT, index);
             }
         }
@@ -943,7 +964,7 @@ public final class RecordPlayerScreen extends AbstractContainerScreen<RecordPlay
             return true;
         }
         int size = currentListSize();
-        if (size > LIST_VISIBLE_ROWS && scrollY != 0.0) {
+        if (!showingInlineEqualizer() && size > LIST_VISIBLE_ROWS && scrollY != 0.0) {
             int maxScroll = Math.max(0, size - LIST_VISIBLE_ROWS);
             scrollOffset = Math.max(0, Math.min(maxScroll, scrollOffset + (scrollY > 0 ? -1 : 1)));
             return true;

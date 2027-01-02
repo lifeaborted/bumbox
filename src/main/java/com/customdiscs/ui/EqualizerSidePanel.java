@@ -5,7 +5,9 @@ import com.customdiscs.audio.EqualizerPresets;
 import com.customdiscs.audio.EqualizerState;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.network.chat.Component;
 
 import java.util.Locale;
@@ -36,20 +38,39 @@ public final class EqualizerSidePanel {
     private int x;
     private int y;
     private int draggedBand = -1;
+    private boolean inline;
+    private boolean inlineOpen;
+    private static final int INLINE_HEIGHT_REDUCTION = 18;
 
     private Button toggleBtn;
     private Button resetBtn;
     private Button presetBtn;
 
-    public static boolean isOpen() {
-        return open;
+    public boolean isVisible() {
+        return inline ? inlineOpen : open;
     }
 
-    public static void toggle() {
-        open = !open;
+    int centerLayout(int screenWidth, int mainWidth, int mainLeft, Iterable<? extends GuiEventListener> children) {
+        int totalWidth = mainWidth + (!inline && isVisible() ? GAP + WIDTH : 0);
+        int left = (screenWidth - totalWidth) / 2;
+        int shift = left - mainLeft;
+        if (shift != 0) {
+            x += shift;
+            for (GuiEventListener child : children) {
+                if (child instanceof AbstractWidget widget) widget.setX(widget.getX() + shift);
+            }
+        }
+        return left;
     }
 
-    public void init(int panelX, int panelY, Consumer<Button> addWidget) {
+    public void toggleVisibility() {
+        if (inline) inlineOpen = !inlineOpen;
+        else open = !open;
+        syncWidgets();
+    }
+
+    public void init(int panelX, int panelY, boolean inline, Consumer<Button> addWidget) {
+        this.inline = inline;
         this.x = panelX;
         this.y = panelY;
         this.draggedBand = -1;
@@ -78,13 +99,13 @@ public final class EqualizerSidePanel {
     public void syncWidgets() {
         EqualizerState eq = ClientBoomboxController.equalizer();
         if (toggleBtn != null) {
-            toggleBtn.visible = open;
+            toggleBtn.visible = isVisible();
             toggleBtn.setMessage(Component.translatable(
                 eq.enabled() ? "gui.customdiscs.boombox.eq.on" : "gui.customdiscs.boombox.eq.off"));
         }
-        if (resetBtn != null) resetBtn.visible = open;
+        if (resetBtn != null) resetBtn.visible = isVisible();
         if (presetBtn != null) {
-            presetBtn.visible = open;
+            presetBtn.visible = isVisible();
             String presetKey = eq.preset().equalsIgnoreCase(EqualizerState.CUSTOM_PRESET)
                 ? "gui.customdiscs.boombox.preset.custom"
                 : EqualizerPresets.byPresetName(eq.preset()).translationKey();
@@ -94,33 +115,35 @@ public final class EqualizerSidePanel {
     }
 
     public boolean contains(double mouseX, double mouseY) {
-        return open && mouseX >= x && mouseX < x + WIDTH && mouseY >= y && mouseY < y + HEIGHT;
+        return isVisible() && mouseX >= x && mouseX < x + WIDTH
+            && mouseY >= y && mouseY < y + HEIGHT - heightReduction();
     }
 
     public void render(GuiGraphics g, Font font, int mouseX, int mouseY) {
-        if (!open) return;
+        if (!isVisible()) return;
 
-        ModUiTheme.drawPanel(g, x, y, WIDTH, HEIGHT);
+        int reduction = heightReduction();
+        ModUiTheme.drawPanel(g, x, y, WIDTH, HEIGHT - reduction);
         ModUiTheme.drawHeaderAccent(g, x + 6, y + 4, 9, ModUiTheme.PEACH);
         g.drawString(font, "Эквалайзер", x + 12, y + 4, ModUiTheme.PEACH, false);
 
-        ModUiTheme.drawWell(g, x + WELL_X, y + WELL_Y, WELL_W, WELL_H);
+        ModUiTheme.drawWell(g, x + WELL_X, y + WELL_Y, WELL_W, WELL_H - reduction);
 
         EqualizerState eq = ClientBoomboxController.equalizer();
         boolean enabled = eq.enabled();
 
         for (int i = 1; i < EqualizerState.BAND_COUNT; i++) {
             int lineX = (int) Math.round(x + bandCenter(i) - (bandStep() / 2.0));
-            g.fill(lineX, y + WELL_Y + 2, lineX + 1, y + WELL_Y + WELL_H - 2, ModUiTheme.PANEL_BG);
+            g.fill(lineX, y + WELL_Y + 2, lineX + 1, y + WELL_Y + WELL_H - reduction - 2, ModUiTheme.PANEL_BG);
         }
 
         for (int band = 0; band < EqualizerState.BAND_COUNT; band++) {
             int cx = x + (int) Math.round(bandCenter(band));
             int top = y + BAND_TOP;
-            int bottom = y + BAND_BOTTOM;
-            int mid = y + BAND_MID;
+            int bottom = y + BAND_BOTTOM - reduction;
+            int mid = y + BAND_MID - reduction / 2;
             float gain = eq.gainDb(band);
-            int valueY = Math.round(mid - gain * ((BAND_MID - BAND_TOP) / 12.0f));
+            int valueY = Math.round(mid - gain * ((mid - top) / 12.0f));
 
             g.fill(cx - 1, top, cx + 2, bottom + 1, ModUiTheme.WELL_DARK);
             g.fill(cx - 4, mid, cx + 5, mid + 1, ModUiTheme.WELL_LIGHT);
@@ -138,25 +161,25 @@ public final class EqualizerSidePanel {
                 g.fill(cx - 3, valueY - 1, cx + 4, valueY + 2, ModUiTheme.MUTED);
             }
 
-            drawMicroCentered(g, font, EqualizerPresets.FREQUENCY_LABELS[band], cx, y + 119, 0.72f, ModUiTheme.MUTED);
+            drawMicroCentered(g, font, EqualizerPresets.FREQUENCY_LABELS[band], cx, y + 119 - reduction, 0.72f, ModUiTheme.MUTED);
             String valStr = String.format(Locale.ROOT, "%+.0f", gain);
             int valColor = enabled
                 ? (gain > 0 ? ModUiTheme.MINT : gain < 0 ? ModUiTheme.PEACH : ModUiTheme.TEXT)
                 : ModUiTheme.DIM;
-            drawMicroCentered(g, font, valStr, cx, y + 129, 0.72f, valColor);
+            drawMicroCentered(g, font, valStr, cx, y + 129 - reduction, 0.72f, valColor);
         }
 
         int hovered = draggedBand >= 0 ? draggedBand : hoveredBand(mouseX, mouseY);
         if (hovered >= 0) {
             String line = String.format(Locale.ROOT, "%s: %+.0f дБ", bandLabelFull(hovered), eq.gainDb(hovered));
-            g.drawString(font, line, x + 8, y + 144, ModUiTheme.MINT, false);
+            g.drawString(font, line, x + 8, y + 144 - reduction, ModUiTheme.MINT, false);
         } else {
-            g.drawString(font, "Колёсико/мышь ±12 дБ", x + 8, y + 144, ModUiTheme.MUTED, false);
+            g.drawString(font, "Колёсико/мышь ±12 дБ", x + 8, y + 144 - reduction, ModUiTheme.MUTED, false);
         }
     }
 
     public boolean renderTooltip(GuiGraphics g, Font font, int mouseX, int mouseY) {
-        if (!open) return false;
+        if (!isVisible()) return false;
         int band = draggedBand >= 0 ? draggedBand : hoveredBand(mouseX, mouseY);
         if (band < 0) return false;
         EqualizerState eq = ClientBoomboxController.equalizer();
@@ -166,7 +189,7 @@ public final class EqualizerSidePanel {
     }
 
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (!open || button != 0) return false;
+        if (!isVisible() || button != 0) return false;
         int band = hoveredBand(mouseX, mouseY);
         if (band >= 0) {
             draggedBand = band;
@@ -194,7 +217,7 @@ public final class EqualizerSidePanel {
     }
 
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollY) {
-        if (!open || scrollY == 0.0) return false;
+        if (!isVisible() || scrollY == 0.0) return false;
         int band = hoveredBand(mouseX, mouseY);
         if (band < 0) return false;
         EqualizerState eq = ClientBoomboxController.equalizer();
@@ -204,7 +227,8 @@ public final class EqualizerSidePanel {
 
     private void applyBandFromMouse(int band, double mouseY) {
         double relY = mouseY - y;
-        float db = (float) ((BAND_MID - relY) / ((BAND_MID - BAND_TOP) / 12.0));
+        int mid = BAND_MID - heightReduction() / 2;
+        float db = (float) ((mid - relY) / ((mid - BAND_TOP) / 12.0));
         db = Math.max(-12.0f, Math.min(12.0f, Math.round(db)));
         ClientBoomboxController.setBandGain(band, db);
     }
@@ -213,9 +237,13 @@ public final class EqualizerSidePanel {
         double rx = mouseX - x;
         double ry = mouseY - y;
         if (rx < BANDS_LEFT || rx >= BANDS_RIGHT) return -1;
-        if (ry < WELL_Y || ry > WELL_Y + WELL_H) return -1;
+        if (ry < WELL_Y || ry >= WELL_Y + WELL_H - heightReduction()) return -1;
         int band = (int) Math.floor((rx - BANDS_LEFT) / bandStep());
         return (band >= 0 && band < EqualizerState.BAND_COUNT) ? band : -1;
+    }
+
+    private int heightReduction() {
+        return inline ? INLINE_HEIGHT_REDUCTION : 0;
     }
 
     private static double bandStep() {

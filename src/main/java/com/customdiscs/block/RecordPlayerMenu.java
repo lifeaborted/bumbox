@@ -22,7 +22,7 @@ import java.util.List;
  */
 public final class RecordPlayerMenu extends AbstractContainerMenu {
     public static final int GUI_WIDTH = 230;
-    public static final int GUI_HEIGHT = 286;
+    public static final int GUI_HEIGHT = 236;
     public static final int DISC_SLOT = 0;
     public static final int ANTENNA_SLOT = 1;
     public static final int INV_START = 2;
@@ -32,8 +32,8 @@ public final class RecordPlayerMenu extends AbstractContainerMenu {
     public static final int ANTENNA_X = 11;
     public static final int ANTENNA_Y = 39;
     public static final int INV_X = 34;
-    public static final int INV_Y = 198;
-    public static final int HOTBAR_Y = 260;
+    public static final int INV_Y = 158;
+    public static final int HOTBAR_Y = 215;
 
     private final Container container;
     private final BlockPos blockPos;
